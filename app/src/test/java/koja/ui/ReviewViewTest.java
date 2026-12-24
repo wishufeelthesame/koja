@@ -19,7 +19,6 @@ import javafx.event.Event;
 import javafx.event.EventType;
 import javafx.geometry.Bounds;
 import javafx.geometry.Orientation;
-import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
@@ -417,26 +416,85 @@ class ReviewViewTest {
         });
     }
 
+    /** 저장 파일은 행 id가 겹쳐도 열린다. */
     @Test
-    void allColumnsFitDefaultAndNarrowWindow() throws Exception {
-        for (double width : new double[] { 1280, 700 }) {
-            fx(() -> {
-                view.resize(width, 690);
-                layout();
-                return null;
-            });
-            fx(() -> {
-                layout();
-                // 세로 스크롤 막대가 있는 60행에서도 플래그 열 끝까지 막대 왼쪽에 보인다.
-                TableCell<?, ?> flag = cell(0, table.getColumns().size() - 1);
-                Node bar = table.lookupAll(".scroll-bar").stream().map(n -> (ScrollBar) n)
-                        .filter(b -> b.getOrientation() == Orientation.VERTICAL).findFirst().orElseThrow();
-                assertTrue(bar.isVisible());
-                Bounds barBounds = bar.localToScene(bar.getBoundsInLocal());
-                assertTrue(barBounds.getMaxX() <= width);
-                assertTrue(flag.localToScene(flag.getBoundsInLocal()).getMaxX() <= barBounds.getMinX() + 1);
-                return null;
-            });
-        }
+    void duplicateRowIdsKeepTypingInItsOwnRow() throws Exception {
+        List<Row> stored = List.of(
+                new Row("같은 id", RowKind.LINE, 0L, null, "첫째", "一", List.of(0), List.of()),
+                new Row("같은 id", RowKind.LINE, 1_000L, null, "둘째", "二", List.of(1), List.of()));
+        fx(() -> {
+            view.show(project(stored), dir.resolve("project.json"));
+            layout();
+            type(1, KO, "고침");
+            // 표를 다시 그리기 전에 같은 행의 다른 칸을 이어서 고친다.
+            click(1, JA);
+            assertTrue(cell(1, JA).isEditing());
+            ((TextField) cell(1, JA).getGraphic()).setText("直し");
+            view.commitActiveEdit();
+            return null;
+        });
+        settle();
+        fx(() -> {
+            assertEquals(stored.get(0), view.edited().rows().get(0));
+            assertEquals("고침", ko(1));
+            assertEquals("直し", ja(1));
+            assertEquals(view.edited().rows(), List.copyOf(table.getItems()));
+            assertEquals("첫째", cell(0, KO).getText());
+            assertEquals("고침", cell(1, KO).getText());
+            assertEquals("直し", cell(1, JA).getText());
+            return null;
+        });
+    }
+
+    private ScrollBar scrollBar(Orientation orientation) {
+        return table.lookupAll(".scroll-bar").stream().map(n -> (ScrollBar) n)
+                .filter(b -> b.getOrientation() == orientation).findFirst().orElseThrow();
+    }
+
+    private void resize(double width) throws Exception {
+        fx(() -> {
+            view.resize(width, 690);
+            layout();
+            return null;
+        });
+        settle();
+    }
+
+    /** 세로 스크롤 막대가 있는 60행에서 플래그 열 끝까지 막대 왼쪽에 보이는지. */
+    private boolean flagVisible() {
+        TableCell<?, ?> flag = cell(0, table.getColumns().size() - 1);
+        ScrollBar bar = scrollBar(Orientation.VERTICAL);
+        assertTrue(bar.isVisible());
+        return flag.localToScene(flag.getBoundsInLocal()).getMaxX()
+                <= bar.localToScene(bar.getBoundsInLocal()).getMinX() + 1;
+    }
+
+    @Test
+    void flagColumnFitsDefaultWindowAndScrollsWhenNarrow() throws Exception {
+        fx(() -> {
+            assertTrue(flagVisible());
+            assertFalse(scrollBar(Orientation.HORIZONTAL).isVisible());
+            return null;
+        });
+        resize(600);
+        fx(() -> {
+            ScrollBar bar = scrollBar(Orientation.HORIZONTAL);
+            assertTrue(table.localToScene(table.getBoundsInLocal()).getMaxX() <= 600);
+            assertTrue(bar.isVisible());
+            bar.setValue(bar.getMax());
+            return null;
+        });
+        settle();
+        fx(() -> {
+            assertTrue(flagVisible());
+            return null;
+        });
+        // 다시 넓히면 스크롤 없이 모두 보인다.
+        resize(1280);
+        fx(() -> {
+            assertTrue(flagVisible());
+            assertFalse(scrollBar(Orientation.HORIZONTAL).isVisible());
+            return null;
+        });
     }
 }

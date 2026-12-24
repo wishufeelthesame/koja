@@ -317,7 +317,8 @@ final class ReviewCells {
 
         @Override
         public void startEdit() {
-            Row row = getTableRow() == null ? null : getTableRow().getItem();
+            // TableRow의 행은 방금 확정한 값이 아직 안 들어간 옛 객체일 수 있어 표의 목록에서 가져온다.
+            Row row = isEmpty() ? null : getTableView().getItems().get(getIndex());
             if (row == null || koColumn && row.kind() == RowKind.QUESTION_JA) {
                 return;
             }

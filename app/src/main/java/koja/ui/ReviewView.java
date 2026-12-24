@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import javafx.application.Platform;
+import javafx.beans.binding.Bindings;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.collections.FXCollections;
@@ -144,8 +145,6 @@ final class ReviewView extends SplitPane {
     private void configureTable() {
         table.setEditable(true);
         table.setPlaceholder(new Label("행이 없습니다"));
-        // 창이 좁으면 글 칸만 줄인다. 플래그 열이 화면 밖으로 밀리면 `번역 확인`을 놓친다(D-100).
-        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_SUBSEQUENT_COLUMNS);
         table.getColumns().addAll(List.of(
                 column("시간", 68, r -> Timecode.format(r.startMs())),
                 kindColumn(),
@@ -153,8 +152,12 @@ final class ReviewView extends SplitPane {
                 textColumn("한국어", 270, r -> r.kind() == RowKind.QUESTION_JA ? "" : nullToEmpty(r.ko()), true),
                 textColumn("일본어", 270, r -> nullToEmpty(r.ja()), false),
                 flagColumn()));
-        // 이 정책에는 가로 스크롤이 없다. 모든 열과 세로 스크롤 막대가 들어갈 너비는 남긴다.
-        table.setMinWidth(table.getColumns().stream().mapToDouble(TableColumn::getMinWidth).sum() + 20);
+        // 플래그 열이 화면 밖으로 밀리면 `번역 확인`을 놓치므로 글 칸을 줄여 표 너비에 맞춘다. 그 정책에는 가로 스크롤이 없어서,
+        // 열의 최소 너비와 세로 스크롤 막대도 못 들어가게 좁으면 가로 스크롤이 있는 정책으로 바꾼다(D-100).
+        double fitWidth = table.getColumns().stream().mapToDouble(TableColumn::getMinWidth).sum() + 20;
+        table.columnResizePolicyProperty().bind(Bindings.when(table.widthProperty().lessThan(fitWidth))
+                .then(TableView.UNCONSTRAINED_RESIZE_POLICY)
+                .otherwise(TableView.CONSTRAINED_RESIZE_POLICY_SUBSEQUENT_COLUMNS));
 
         table.getSelectionModel().selectedIndexProperty().addListener((obs, oldIdx, newIdx) -> updateActionButtons());
         // 선택 변경이 아니라 클릭에 반응한다. 셀 편집 후 행이 교체될 때 영상이 다시 튀지 않게 하려고.
@@ -218,7 +221,7 @@ final class ReviewView extends SplitPane {
     void show(Project project, Path file) {
         Path video = ProjectFiles.playbackVideo(file, project);
         RowsLoadResult loadedRows = ReviewEdits.loadRowsResult(file, project);
-        // 행 id는 프로젝트마다 겹친다. 앞 프로젝트에서 편집하던 글이 새 프로젝트의 행에 들어가지 않게 한다.
+        // 앞 프로젝트에서 편집하던 글은 새 프로젝트로 넘기지 않는다.
         if (activeCell != null) {
             activeCell.discard();
         }
@@ -508,7 +511,7 @@ final class ReviewView extends SplitPane {
                         activeCell = null;
                     }
                 },
-                (row, text) -> commitText(row.id(), text, koColumn)));
+                (row, text) -> commitText(row, text, koColumn)));
         return col;
     }
 
@@ -516,8 +519,8 @@ final class ReviewView extends SplitPane {
      * 글 칸의 입력을 반영한다. 마우스를 누르고 떼는 사이에도 불리는데, 이때 표에 목록 변경을 알리면 선택이 풀리고 셀이 다시 배치돼
      * 누르지 않은 행이 선택된다. 그래서 목록 값만 바꾸고, 보이는 그 행은 표가 셀을 바꾸는 처리를 끝낸 뒤 다시 그린다(D-100).
      */
-    private void commitText(String rowId, String text, boolean koColumn) {
-        int i = rowIndex(rowId);
+    private void commitText(Row row, String text, boolean koColumn) {
+        int i = rowIndex(row);
         if (i < 0) {
             return;
         }
@@ -530,17 +533,18 @@ final class ReviewView extends SplitPane {
         rowItems.set(i, next.rows().get(i));
         Platform.runLater(() -> {
             for (Node node : table.lookupAll(".table-row-cell")) {
-                if (node instanceof TableRow<?> row && row.getIndex() == i) {
-                    row.updateIndex(i);
+                if (node instanceof TableRow<?> tableRow && tableRow.getIndex() == i) {
+                    tableRow.updateIndex(i);
                 }
             }
             updateActionButtons();
         });
     }
 
-    private int rowIndex(String rowId) {
+    /** 저장 파일의 행 id는 겹칠 수 있고 내용이 같은 행도 있을 수 있어 같은 객체인지로 찾는다. */
+    private int rowIndex(Row row) {
         for (int i = 0; i < project.rows().size(); i++) {
-            if (project.rows().get(i).id().equals(rowId)) {
+            if (project.rows().get(i) == row) {
                 return i;
             }
         }
