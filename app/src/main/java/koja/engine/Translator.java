@@ -21,7 +21,7 @@ import koja.engine.LlmClient.Request;
 /**
  * 7단계 번역(D-080): 번역할 한국어 행을 이어진 것끼리 8행까지 묶어 앞 4행 문맥·용어집·화자와 함께 묻는다(poc/translate.py와 같은 크기).
  * 응답은 TranslationValidator로 검증하고, 틀리면 최신 오류를 덧붙여 한 번 더 묻고, 그래도 틀리면 행 하나씩 묻는다
- * (id는 맞고 일부 행 번역만 불량이면 그 행만, D-089).
+ * (id는 맞고 일부 행 번역만 불량이면 그 행만, D-089). 그 답도 불량이면 앞 문맥을 빼고 마지막으로 한 번 더 묻는다(D-099).
  * 그래도 못 받은 행은 ja를 비워 둔다(모르면 비움, 절대 규칙 2).
  */
 public final class Translator {
@@ -54,12 +54,10 @@ public final class Translator {
             progress.accept((double) finished / total);
             st[0]++;
             List<String> ja;
-            boolean overflow = false;
             try {
                 ja = ask(llm, working, batch, speakers, glossary, CONTEXT, st);
             } catch (ContextLengthExceededException | OutputTruncatedException e) {
                 ja = null;
-                overflow = true;
             }
             if (ja != null && ja.stream().allMatch(Objects::nonNull)) {
                 for (int k = 0; k < batch.size(); k++) {
@@ -72,7 +70,7 @@ public final class Translator {
                     int i = batch.get(k);
                     String t = ja == null ? null : ja.get(k);
                     if (t == null) {
-                        List<String> one = askOne(llm, working, i, speakers, glossary, overflow && batch.size() == 1);
+                        List<String> one = askOne(llm, working, i, speakers, glossary, batch.size() == 1);
                         t = one == null ? null : one.getFirst();
                     }
                     if (t == null) {
@@ -119,14 +117,18 @@ public final class Translator {
     }
 
     /**
-     * 행 하나를 한 번 묻는다. 컨텍스트를 넘거나 응답이 잘리면(긴 문맥이 출력 자리를 먹은 경우) 원문은 그대로 두고 앞 문맥만 빼서 한 번 더 묻는다.
-     * contextFailed면 문맥을 넣은 같은 요청이 이미 넘친 것이라 바로 문맥 없이 묻는다(D-067).
+     * 행 하나를 한 번 묻는다. 컨텍스트를 넘거나 응답이 잘리거나(긴 문맥이 출력 자리를 먹은 경우, D-067) 번역이 불량이면(D-099)
+     * 원문은 그대로 두고 앞 문맥만 빼서 한 번 더 묻는다. 온도 0이라 같은 문맥을 다시 보내면 같은 실패가 되풀이되기 쉽다.
+     * contextFailed면 문맥을 넣은 같은 요청이 이미 실패한 것(한 행짜리 묶음)이라 바로 문맥 없이 묻는다.
      */
     private static List<String> askOne(LlmClient llm, List<Row> rows, int i, List<Speaker> speakers, Glossary glossary,
             boolean contextFailed) throws IOException, InterruptedException {
         if (!contextFailed) {
             try {
-                return ask(llm, rows, List.of(i), speakers, glossary, CONTEXT, null);
+                List<String> ja = ask(llm, rows, List.of(i), speakers, glossary, CONTEXT, null);
+                if (ja.getFirst() != null) {
+                    return ja;
+                }
             } catch (ContextLengthExceededException | OutputTruncatedException e) {
                 // 아래에서 문맥을 빼고 다시 묻는다.
             }
