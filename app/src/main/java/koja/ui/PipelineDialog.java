@@ -46,6 +46,7 @@ import koja.runtime.ModelStore;
 import koja.runtime.ModelStore.CancelToken;
 import koja.runtime.ModelStore.ModelSpec;
 import koja.runtime.ProjectLock;
+import koja.runtime.WhisperServer;
 
 /**
  * 처리 창: 빠진 모델·엔진(윈도우)을 받고(처음 한 번) STT → 화자 구분 → 5단계 구조화 → 7단계 번역을 돌린다(D-072·D-074·D-078·D-080·D-081·D-087).
@@ -146,6 +147,14 @@ final class PipelineDialog {
         if (translate) {
             try {
                 validateGlossary(glossaryId, glossaryDir);
+            } catch (IOException e) {
+                alert(owner, Alert.AlertType.ERROR, "처리할 수 없습니다", e.getMessage());
+                return;
+            }
+        }
+        if (stt) {
+            try {
+                WhisperServer.requireExecutable();
             } catch (IOException e) {
                 alert(owner, Alert.AlertType.ERROR, "처리할 수 없습니다", e.getMessage());
                 return;
@@ -483,6 +492,7 @@ final class PipelineDialog {
                     size(EngineStore.downloadSize(missingEngines)), engines.enginesDir()));
         }
         text.append("중간에 취소해도 받은 만큼은 남아 다음에 이어 받습니다.");
+        text.append(store.spaceWarning(missing, engines.spaceNeeded(missingEngines)));
         return confirm(owner, "모델·엔진 다운로드", text.toString());
     }
 

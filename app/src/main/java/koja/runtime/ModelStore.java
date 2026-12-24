@@ -13,12 +13,12 @@ import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.OptionalLong;
@@ -257,6 +257,50 @@ public final class ModelStore implements AutoCloseable {
         }
     }
 
+    /** 더 받아야 할 바이트. 받다 만 {@code .part}는 빼고, 크기를 모르는 명세는 0으로 본다. */
+    long remaining(ModelSpec spec) {
+        if (isInstalled(spec)) {
+            return 0L;
+        }
+        try {
+            Path part = partPathOf(spec);
+            return Math.max(0L, spec.expectedSize() - (Files.isRegularFile(part) ? Files.size(part) : 0L));
+        } catch (IOException e) {
+            return Math.max(0L, spec.expectedSize());
+        }
+    }
+
+    /**
+     * 받기 전 확인창에 붙일 디스크 여유 경고(D-104). 넉넉하거나 여유를 알 수 없으면 빈 문자열이다.
+     * 맥이 필요할 때 비우는 공간(로컬 스냅샷·캐시)은 여유에 잡히지 않으므로 막지 않고 알리기만 한다.
+     * {@code engineBytes}는 같은 데이터 폴더에 설치할 엔진이 쓸 크기({@link EngineStore#spaceNeeded}).
+     */
+    public String spaceWarning(List<ModelSpec> specs, long engineBytes) {
+        return spaceWarning(specs.stream().mapToLong(this::remaining).sum() + engineBytes, usableSpace(modelsDir));
+    }
+
+    static String spaceWarning(long needed, OptionalLong usable) {
+        if (usable.isEmpty() || usable.getAsLong() >= needed) {
+            return "";
+        }
+        return String.format(Locale.ROOT, "%n주의: 남은 디스크 공간(약 %.1f GB)이 필요한 공간(약 %.1f GB)보다 적습니다. "
+                + "받다가 멈출 수 있으니 공간을 비운 뒤 받으세요.%n", usable.getAsLong() / 1e9, needed / 1e9);
+    }
+
+    /** 아직 없는 폴더면 있는 상위 폴더로 본다. 조회할 수 없는 드라이브(0으로 알려 주는 것 포함)면 비어 있다. */
+    private static OptionalLong usableSpace(Path dir) {
+        Path existing = dir;
+        while (existing != null && !Files.exists(existing)) {
+            existing = existing.getParent();
+        }
+        try {
+            long bytes = existing == null ? 0L : Files.getFileStore(existing).getUsableSpace();
+            return bytes > 0 ? OptionalLong.of(bytes) : OptionalLong.empty();
+        } catch (IOException | SecurityException e) {
+            return OptionalLong.empty();
+        }
+    }
+
     /** 최종 파일의 크기(지정된 경우)와 SHA-256을 검증한다. */
     public boolean verify(ModelSpec spec) throws IOException {
         return verifyFile(pathOf(spec), spec, null);
@@ -319,7 +363,7 @@ public final class ModelStore implements AutoCloseable {
         }
 
         // 같은 폴더 안의 임시 파일이라 동일 파일시스템에서 원자적으로 바뀐다.
-        Files.move(part, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        FileMoves.replace(part, dest);
         if (skippedNetwork) {
             long size = Files.size(dest);
             notifyProgress(listener, size, size);

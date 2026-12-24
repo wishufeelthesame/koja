@@ -158,6 +158,7 @@ CUDA_SHA256S=(
 )
 CUDA_LICENSE_URL=https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/LICENSE.txt
 CUDA_LICENSE_SHA256=e2c71babfd18a8e69542dd7e9ca018f9caa438094001a58e6bc4d8c999bf0d07
+CUDA_LICENSE_FILE="$(dirname "$0")/../app/src/main/resources/licenses/cuda-LICENSE.txt"
 
 case "$(uname -s)" in
   Darwin)
@@ -391,7 +392,8 @@ else
     mkdir -p "$cuda_stage"
     download "$WIN_CUDART_URL" "$WIN_CUDART_SHA256" "$work/$WIN_CUDART_ARCHIVE"
     (cd "$cuda_stage" && "$(cygpath -S)/tar.exe" -xf "../$WIN_CUDART_ARCHIVE" "${CUDA_FILES[@]}")
-    download "$CUDA_LICENSE_URL" "$CUDA_LICENSE_SHA256" "$cuda_stage/LICENSE.txt"
+    [ "$(sha256 "$CUDA_LICENSE_FILE")" = "$CUDA_LICENSE_SHA256" ] || { echo "SHA-256 불일치: $CUDA_LICENSE_FILE" >&2; exit 1; }
+    cp "$CUDA_LICENSE_FILE" "$cuda_stage/LICENSE.txt"
     printf '%s\n' "$cuda_notice" > "$cuda_stage/NOTICE.txt"
   fi
 fi

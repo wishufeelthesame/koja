@@ -1,11 +1,14 @@
 package koja.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -40,6 +43,29 @@ class WhisperServerTest {
         assertEquals(bundled, WhisperServer.local(bundled, null, () -> downloaded));
         assertEquals(Optional.empty(), WhisperServer.local(Optional.empty(), "/env/whisper-server", () -> downloaded));
         assertEquals(downloaded, WhisperServer.local(Optional.empty(), " ", () -> downloaded));
+    }
+
+    @Test
+    void missingExecutableIsReportedBeforeDownload(@TempDir Path dir) throws IOException {
+        Path bin = Files.createDirectories(dir.resolve("도구 폴더"));
+        String path = dir.resolve("없는 폴더") + File.pathSeparator + bin;
+        String exe = bin.resolve("whisper-server").toString();
+        for (String missing : List.of("whisper-server", exe)) {
+            IOException e = assertThrows(IOException.class, () -> WhisperServer.requireExecutable(missing, "Mac OS X", path));
+            assertTrue(e.getMessage().contains(missing) && e.getMessage().contains("KOJA_WHISPER_SERVER"), e.getMessage());
+        }
+        assertThrows(IOException.class, () -> WhisperServer.requireExecutable(null, "Mac OS X", path));
+        assertThrows(IOException.class, () -> WhisperServer.requireExecutable(exe, "Windows 11", path));
+        // 경로로 쓸 수 없는 값(윈도우에서 따옴표로 감싼 경로 등)도 같은 안내로 끝난다.
+        assertThrows(IOException.class, () -> WhisperServer.requireExecutable("a\0b", "Windows 11", path));
+        // 윈도우는 이름만 주면 PATH 밖도 찾으므로 막지 않는다.
+        WhisperServer.requireExecutable("whisper-server", "Windows 11", path);
+
+        Files.createFile(bin.resolve("whisper-server.exe"));
+        WhisperServer.requireExecutable(exe, "Windows 11", path);
+        assertTrue(Files.createFile(Path.of(exe)).toFile().setExecutable(true));
+        WhisperServer.requireExecutable("whisper-server", "Mac OS X", path);
+        WhisperServer.requireExecutable(exe, "Mac OS X", path);
     }
 
     @Test

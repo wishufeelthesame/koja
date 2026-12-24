@@ -3,12 +3,14 @@ package koja.runtime;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import koja.runtime.ModelStore.ModelSpec;
 
 /** whisper-server 위치(맥 번들, 윈도우 받아 둔 엔진)·실행 인자·모델(D-059, D-060, D-077). */
@@ -33,15 +35,48 @@ public final class WhisperServer {
         return p.getParent() == null ? env : p.toAbsolutePath().toString();
     }
 
+    /** {@link #start}가 띄울 실행 파일이 있는지 본다. 모델(1.6GB)을 다 받은 뒤에야 없다고 멈추지 않게 먼저 부른다(D-104). */
+    public static void requireExecutable() throws IOException {
+        // 윈도우에서 받을 엔진은 아직 없는 것이 정상이다.
+        if (EngineStore.required(true, false).isEmpty() && installed().isEmpty()) {
+            requireExecutable(System.getenv(ENV_EXECUTABLE), System.getProperty("os.name"), System.getenv("PATH"));
+        }
+    }
+
+    static void requireExecutable(String env, String osName, String path) throws IOException {
+        boolean found;
+        try {
+            String exe = fallback(env);
+            if (Path.of(exe).getParent() != null) {
+                found = Files.isRegularFile(Path.of(exe))
+                        || (AppPaths.isWindows(osName) && Files.isRegularFile(Path.of(exe + ".exe")));
+            } else {
+                // 윈도우는 이름만 주면 PATH 밖(시스템 폴더 등)도 찾으므로 여기서 없다고 하지 않는다.
+                found = AppPaths.isWindows(osName) || path == null
+                        || Stream.of(path.split(File.pathSeparator)).anyMatch(dir -> Files.isExecutable(Path.of(dir, exe)));
+            }
+        } catch (InvalidPathException e) {
+            found = false; // 윈도우에서 경로를 따옴표로 감싼 경우 등
+        }
+        if (!found) {
+            throw new IOException("음성 인식 엔진(whisper-server) 실행 파일을 찾을 수 없습니다: " + (env == null ? "whisper-server" : env)
+                    + "\n환경 변수 " + ENV_EXECUTABLE + "에 실행 파일 경로를 지정하거나 PATH에 넣고 앱을 다시 켜세요.");
+        }
+    }
+
+    /** 설치판에 들어 있거나 받아 둔 실행 파일. 옆에 cuda/가 있을 수 있다. */
+    private static Optional<Path> installed() {
+        return local(AppPaths.bundledExecutable(DIR, "whisper-server"), System.getenv(ENV_EXECUTABLE),
+                () -> EngineStore.installedExecutable(EngineStore.WHISPER));
+    }
+
     /**
      * 서버를 띄우고 모델이 올라갈 때까지 기다린다. 다 쓰면 close()로 내려 GPU를 비운다(절대 규칙 5).
      * 실행 파일은 설치판에 들어 있는 것 → 환경 변수 {@code KOJA_WHISPER_SERVER} → 받아 둔 엔진(engines/whisper) → PATH 순서로 찾는다(D-078).
      */
     public static LocalServer start(Path model) throws IOException {
-        String env = System.getenv(ENV_EXECUTABLE);
-        Optional<Path> bundled = local(AppPaths.bundledExecutable(DIR, "whisper-server"), env,
-                () -> EngineStore.installedExecutable(EngineStore.WHISPER));
-        String exe = bundled.map(Path::toString).orElseGet(() -> fallback(env));
+        Optional<Path> bundled = installed();
+        String exe = bundled.map(Path::toString).orElseGet(() -> fallback(System.getenv(ENV_EXECUTABLE)));
         String threads = Integer.toString(Math.min(8, Runtime.getRuntime().availableProcessors()));
         // -nlp: verbose_json마다 언어 확률을 따로 한 번 더 계산하지 않게 한다. 언어는 language 필드로 충분하다.
         // 윈도우 whisper-server는 인자를 ANSI 코드 페이지로 받아 UTF-8로 해석해서 한글 경로가 깨진다(whisper.cpp #4018).

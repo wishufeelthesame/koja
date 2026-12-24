@@ -6,7 +6,6 @@ import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.Locale;
 import java.util.Objects;
@@ -162,7 +161,7 @@ public record AppSettings(String llmModel, String glossary, StageEngines engines
                 Channels.newOutputStream(ch).write(json);
                 ch.force(true);
             }
-            Files.move(tmp, normalized, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            FileMoves.replace(tmp, normalized);
         } finally {
             Files.deleteIfExists(tmp);
         }
