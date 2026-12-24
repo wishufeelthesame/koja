@@ -64,6 +64,8 @@ JavaFX 앱
 2. OAuth 동의 화면을 설정한다. 앱을 Production으로 게시하지 않으면(Testing) 테스트 사용자에 자기 계정을 넣어야 하고, 7일마다 다시 로그인해야 한다.
 3. **데스크톱 앱** 유형의 OAuth 클라이언트를 만들어 ID와 시크릿을 내보내기 창에 넣는다. 로그인에 성공하면 OS 보관소(맥 Keychain, 윈도우 DPAPI)에 저장한다. 환경 변수 `KOJA_GOOGLE_CLIENT_ID`·`KOJA_GOOGLE_CLIENT_SECRET`이 있으면 그 값을 먼저 쓴다.
 
+내보내기 창의 **로그아웃**은 이 컴퓨터에 저장된 로그인만 지운다. 앱이 받은 권한까지 없애려면 구글 계정의 [서드 파티 앱 및 서비스](https://myaccount.google.com/connections)에서 연결을 삭제한다.
+
 ## 개발
 
 맥에서 개발한다. 윈도우 CUDA 경로는 맥에서 테스트할 수 없으므로 윈도우 실기에서 확인한다.
