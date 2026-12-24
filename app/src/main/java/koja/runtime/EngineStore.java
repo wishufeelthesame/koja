@@ -3,12 +3,14 @@ package koja.runtime;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -36,6 +38,8 @@ public final class EngineStore implements AutoCloseable {
     /** koja가 설치한 폴더 표시. 이것이 없는 폴더(사용자가 직접 둔 엔진)는 바꾸거나 지우지 않는다. */
     static final String MARKER = ".koja-engine";
     private static final String DOWNLOADS = ".downloads";
+    /** 백신이 방금 푼 수백 MB DLL을 검사하는 동안 폴더 이름을 못 바꾼다. 작업 스레드라 저장보다 오래 기다린다(시간은 추정, D-104). */
+    private static final Duration LOCK_PATIENCE = Duration.ofSeconds(15);
 
     /**
      * zip 하나에서 푸는 엔진 폴더 하나. {@code entries}는 zip 안 경로이고 폴더에는 파일 이름만 둔다.
@@ -89,6 +93,7 @@ public final class EngineStore implements AutoCloseable {
     /** whisper zip에 든 CUDA 런타임. llama zip을 받을 때도 이것을 함께 쓴다(D-060과 같은 공유 폴더). */
     public static final Engine CUDA = new Engine("cuda", null, WHISPER_ARCHIVE,
             Stream.of("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll").map(f -> "Release/" + f).toList(),
+            // 버전이 없는 주소라 원문이 바뀌면 설치가 막힌다. 앱에 넣은 같은 전문을 쓴다(copyBundledLicense, D-104).
             license("cuda-LICENSE.txt", CUDA_LICENSE_URL, CUDA_LICENSE_SHA256), "LICENSE.txt",
             "NVIDIA CUDA 12.4 런타임 DLL: cudart64_12.dll cublas64_12.dll cublasLt64_12.dll\n"
                     + "whisper.cpp " + WHISPER_TAG + " 윈도우 CUDA 12.4 빌드에 든 것을 처음 실행할 때 받았다: "
@@ -206,6 +211,11 @@ public final class EngineStore implements AutoCloseable {
         return downloadsOf(engines).stream().mapToLong(s -> Math.max(0, s.expectedSize())).sum();
     }
 
+    /** 설치하는 동안 더 쓸 디스크: 남은 다운로드 + 푼 파일. 푼 크기는 받기 전에 몰라 zip의 2배로 넉넉히 본다(whisper zip 실제 약 1.6배, D-060). */
+    public long spaceNeeded(List<Engine> engines) {
+        return downloadsOf(engines).stream().mapToLong(downloads::remaining).sum() + 2 * downloadSize(engines);
+    }
+
     /**
      * 사용자가 확인한 엔진 중 빠진 것만 받아 설치한다. 취소되면 받던 zip은 {@code .part}로 남아 다음에 이어 받는다.
      * 끝나면 {@link #cleanup}으로 설치된 엔진의 zip을 지운다.
@@ -244,8 +254,8 @@ public final class EngineStore implements AutoCloseable {
     private static void deleteQuietly(Path dir) {
         try {
             deleteTree(dir);
-        } catch (IOException e) {
-            // 바꾼 뒤 남은 이전 엔진은 잠겨 있어도 처리를 막지 않고 다음 cleanup에서 다시 지운다.
+        } catch (IOException | UncheckedIOException e) {
+            // 바꾼 뒤 남은 이전 엔진·임시 폴더는 잠겨 있어도 처리를 막지 않고 다음 cleanup·설치에서 다시 지운다.
         }
     }
 
@@ -258,6 +268,7 @@ public final class EngineStore implements AutoCloseable {
         long before = 0;
         for (ModelSpec spec : downloadsOf(todo)) {
             long offset = before;
+            copyBundledLicense(spec);
             downloads.ensureDownloaded(spec, (done, unused) -> {
                 if (listener != null) {
                     listener.onProgress(offset + done, total);
@@ -266,8 +277,28 @@ public final class EngineStore implements AutoCloseable {
             before += Math.max(0, spec.expectedSize());
         }
         for (Engine engine : todo) {
-            unpack(engine, token);
+            try {
+                unpack(engine, token);
+            } finally {
+                // 실패·취소하면 푼 파일이 수백 MB 남는다. 성공했으면 이름이 바뀌어 이미 없다.
+                deleteQuietly(stagingOf(engine));
+            }
         }
+    }
+
+    /** 앱에 넣어 둔 라이선스 전문이면 받은 것처럼 둔다. 해시는 ensureDownloaded가 그대로 검사한다. */
+    private void copyBundledLicense(ModelSpec spec) throws IOException {
+        try (InputStream in = EngineStore.class.getResourceAsStream("/licenses/" + fileName(spec.relativePath()))) {
+            if (in != null) {
+                Path file = downloads.pathOf(spec);
+                Files.createDirectories(file.getParent());
+                Files.copy(in, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+    }
+
+    private Path stagingOf(Engine engine) {
+        return enginesDir.resolve(".staging-" + engine.dir());
     }
 
     private static List<ModelSpec> downloadsOf(List<Engine> engines) {
@@ -279,10 +310,10 @@ public final class EngineStore implements AutoCloseable {
         return new ArrayList<>(specs);
     }
 
-    /** 임시 폴더에 풀고 고지 파일을 쓴 뒤 이름을 바꾼다. 도중에 끊기면 다음 설치가 임시 폴더를 지우고 처음부터 푼다. */
+    /** 임시 폴더에 풀고 고지 파일을 쓴 뒤 이름을 바꾼다. 앱이 도중에 죽으면 다음 설치가 임시 폴더를 지우고 처음부터 푼다. */
     void unpack(Engine engine, CancelToken token) throws IOException {
         Path target = dirOf(engine);
-        Path stage = enginesDir.resolve(".staging-" + engine.dir());
+        Path stage = stagingOf(engine);
         Path old = enginesDir.resolve(".old-" + engine.dir());
         deleteTree(stage);
         Files.createDirectories(stage);
@@ -309,16 +340,34 @@ public final class EngineStore implements AutoCloseable {
         Files.writeString(stage.resolve(MARKER), engine.dir() + "\n", StandardCharsets.UTF_8);
         checkOurs(target);
         checkCancelled(token);
-        deleteTree(old);
+        swap(stage, target, old);
+    }
+
+    /** 새 엔진을 놓지 못하면 이전 엔진을 되돌린다. 되돌리기도 막히면 백업({@code .old-})을 남겨 다음 설치에 맡긴다. */
+    static void swap(Path stage, Path target, Path old) throws IOException {
+        // target이 없으면 old가 하나 남은 이전 엔진일 수 있다. 새 엔진을 놓은 뒤에만 지운다.
         if (Files.exists(target)) {
-            Files.move(target, old, StandardCopyOption.ATOMIC_MOVE);
+            deleteTree(old);
+            FileMoves.replace(target, old, LOCK_PATIENCE);
         }
-        Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE);
+        try {
+            FileMoves.replace(stage, target, LOCK_PATIENCE);
+        } catch (IOException e) {
+            // 지우다 만 백업에는 MARKER가 없을 수 있다. 되돌리면 checkOurs가 다음 설치를 막는다.
+            if (Files.isRegularFile(old.resolve(MARKER))) {
+                try {
+                    FileMoves.replace(old, target, LOCK_PATIENCE);
+                } catch (IOException kept) {
+                    e.addSuppressed(kept);
+                }
+            }
+            throw e;
+        }
         deleteQuietly(old);
     }
 
     private static void checkCancelled(CancelToken token) {
-        if (token != null && token.isCancelled()) {
+        if ((token != null && token.isCancelled()) || Thread.currentThread().isInterrupted()) {
             throw new CancellationException("엔진 설치를 취소했습니다");
         }
     }

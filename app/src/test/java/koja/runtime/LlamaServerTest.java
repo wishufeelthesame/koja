@@ -112,6 +112,14 @@ class LlamaServerTest {
         assertEquals(
                 Map.of(),
                 LlamaServer.processEnvironment("llama-server.exe", "Windows 11", Map.of("Path", shadowedPath)));
+
+        // 윈도우는 확장자 없는 같은 이름의 스크립트를 실행하지 않는다. 앞쪽에 있어도 건너뛴다.
+        Path scripts = dir.resolve("scripts");
+        touch(scripts.resolve("llama-server"));
+        String scriptFirst = scripts + ";" + llamaDir;
+        assertEquals(
+                Map.of("Path", cuda + ";" + scriptFirst),
+                LlamaServer.processEnvironment("llama-server", "Windows 11", Map.of("Path", scriptFirst)));
     }
 
     @Test

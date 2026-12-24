@@ -7,7 +7,6 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -107,8 +106,12 @@ public interface SecretStore {
             String blob = powershell(PROTECT, value).strip();
             Files.createDirectories(dir);
             Path tmp = Files.createTempFile(dir, name, ".tmp");
-            Files.writeString(tmp, blob, StandardCharsets.UTF_8);
-            Files.move(tmp, file(name), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            try {
+                Files.writeString(tmp, blob, StandardCharsets.UTF_8);
+                FileMoves.replace(tmp, file(name));
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
         }
 
         @Override
