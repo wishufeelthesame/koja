@@ -116,9 +116,11 @@ else
   else
     download "$WIN_URL" "$WIN_SHA256" "$work/whisper.zip"
     download "$LICENSE_URL" "$LICENSE_SHA256" "$stage/LICENSE"
-    unzip -q -j "$work/whisper.zip" "${WIN_FILES[@]/#/Release/}" -d "$stage"
+    # Git Bash에는 unzip이 없을 수 있고 tar는 zip을 못 푸는 GNU tar라 윈도우 기본 bsdtar를 전체 경로로 부른다.
+    # 윈도우 프로그램에 한글·공백 임시 경로를 넘기지 않게 폴더를 옮겨 상대 경로만 쓴다.
+    (cd "$stage" && "$(cygpath -S)/tar.exe" -xf ../whisper.zip --strip-components 1 "${WIN_FILES[@]/#/Release/}")
     mkdir -p "$cuda_stage"
-    unzip -q -j "$work/whisper.zip" "${CUDA_FILES[@]/#/Release/}" -d "$cuda_stage"
+    (cd "$cuda_stage" && "$(cygpath -S)/tar.exe" -xf ../whisper.zip --strip-components 1 "${CUDA_FILES[@]/#/Release/}")
     download "$CUDA_LICENSE_URL" "$CUDA_LICENSE_SHA256" "$cuda_stage/LICENSE.txt"
     printf '%s\n' "$cuda_notice" > "$cuda_stage/NOTICE.txt"
   fi
