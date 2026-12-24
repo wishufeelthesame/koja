@@ -6,6 +6,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableRow;
@@ -17,6 +18,7 @@ import koja.core.Project.Row;
 import koja.core.Project.RowKind;
 import koja.core.Project.Speaker;
 import koja.core.Project.VideoType;
+import koja.core.TranslationValidator;
 
 /** 검수 표의 셀 편집기와 시각 강조·라벨 도우미. */
 final class ReviewCells {
@@ -85,14 +87,19 @@ final class ReviewCells {
         };
     }
 
-    static String formatFlags(List<Flag> flags) {
-        if (flags == null || flags.isEmpty()) {
-            return "";
-        }
-        return flags.stream().map(f -> switch (f) {
+    /** 플래그 열 글자. 빈 번역은 저장하는 플래그가 아니라 행에서 계산한다(D-094). */
+    static String formatFlags(Row row) {
+        Stream<String> flags = row.flags().stream().map(f -> switch (f) {
             case SPEAKER_UNSURE -> "화자 확인";
             case TEXT_UNSURE -> "내용 확인";
-        }).collect(Collectors.joining(", "));
+        });
+        Stream<String> emptyJa = TranslationValidator.needsTranslation(row) ? Stream.of("번역 확인") : Stream.empty();
+        return Stream.concat(flags, emptyJa).collect(Collectors.joining(", "));
+    }
+
+    /** 행 배경은 질문 행의 노란색과 겹치고 선택하면 사라져서 일본어 칸만 칠한다(D-094). */
+    static String jaCellStyle(Row row) {
+        return row != null && TranslationValidator.needsTranslation(row) ? "-fx-background-color: #FFCDD2;" : "";
     }
 
     /** 행 종류를 드롭다운으로 변경하는 셀. */
@@ -335,6 +342,9 @@ final class ReviewCells {
             onEnd.accept(this);
             setGraphic(null);
             setText(isEmpty() ? null : getItem());
+            if (!koColumn) {
+                setStyle(jaCellStyle(isEmpty() || getTableRow() == null ? null : getTableRow().getItem()));
+            }
         }
     }
 }
