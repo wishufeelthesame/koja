@@ -368,6 +368,138 @@ class TranslatorTest {
         assertTrue(llm.requests.getFirst().messages().getFirst().content().contains("(게임B)"));
     }
 
+    static Row line(int n, String ko) {
+        return new Row("r" + n, RowKind.LINE, n * 1_000L, "S1", ko, null, List.of(n), List.of());
+    }
+
+    static final String LONG_JA = "その時は私たちが準備した作戦がうまくいきました";
+
+    @Test
+    void shiftedBatchIsAskedRowByRow() throws Exception {
+        List<Row> rows = List.of(line(1, "오늘 경기 좋았어요"), line(2, "네"), line(3, "그때는 저희가 준비한 작전이 잘 통했습니다"));
+        FakeLlm llm = new FakeLlm();
+        // 묶음에서는 r3의 번역이 r2로 밀린다. 하나씩 물으면 제 번역이 온다.
+        llm.reply = ids -> ids.size() > 1
+                ? reply(ids).replace("訳r1", "今日の試合は良かったです").replace("訳r2", LONG_JA).replace("訳r3", "ありがとうございます")
+                : reply(ids).replace("訳r1", "今日の試合は良かったです").replace("訳r2", "はい").replace("訳r3", LONG_JA);
+
+        Translator.Result r = Translator.run(llm, rows, SPEAKERS, Glossary.EMPTY, f -> {});
+
+        // 묶음째 다시 묻지 않고, 멀쩡해 보이는 r1까지 하나씩 묻는다.
+        assertEquals(List.of(List.of("r1", "r2", "r3"), List.of("r1"), List.of("r2"), List.of("r3")),
+                llm.requests.stream().map(TranslatorTest::ids).toList());
+        assertEquals(List.of("今日の試合は良かったです", "はい", LONG_JA), r.rows().stream().map(Row::ja).toList());
+        assertTrue(r.rows().stream().allMatch(row -> row.flags().isEmpty()));
+        assertEquals(new Translator.Stats(1, 0, 0, 1, 0), r.stats());
+    }
+
+    @Test
+    void doubtfulTranslationIsKeptWithFlagWhenNothingBetterComes() throws Exception {
+        List<Row> rows = List.of(line(1, "오늘 경기 좋았어요"), line(2, "네"), line(3, "그때는 저희가 준비한 작전이 잘 통했습니다"));
+        FakeLlm llm = new FakeLlm();
+        // r2는 하나씩 물어도 길이가 어긋나고, r3은 하나씩 물으면 원문을 그대로 돌려준다.
+        llm.reply = ids -> ids.size() > 1
+                ? reply(ids).replace("訳r1", "今日の試合は良かったです").replace("訳r2", LONG_JA).replace("訳r3", "ありがとうございます")
+                : reply(ids).replace("訳r1", "今日の試合は良かったです").replace("訳r2", LONG_JA + "。").replace("訳r3", "그때는");
+
+        Translator.Result r = Translator.run(llm, rows, SPEAKERS, Glossary.EMPTY, f -> {});
+
+        assertEquals(List.of("今日の試合は良かったです", LONG_JA + "。", "ありがとうございます"),
+                r.rows().stream().map(Row::ja).toList());
+        assertEquals(List.of(List.of(), List.of(Flag.TEXT_UNSURE), List.of(Flag.TEXT_UNSURE)),
+                r.rows().stream().map(Row::flags).toList());
+        for (int i = 0; i < rows.size(); i++) {
+            Row in = rows.get(i);
+            Row out = r.rows().get(i);
+            assertEquals(new Row(in.id(), in.kind(), in.startMs(), in.speakerId(), in.ko(), out.ja(), in.segIds(), out.flags()),
+                    out);
+        }
+        assertEquals(0, r.stats().failedRows());
+    }
+
+    /** 두 행 묶음의 첫 응답, 다시 물은 응답, 하나씩 물은 응답을 정해 준다. 답은 r1, r2 순서다. */
+    static FakeLlm arrivals(List<String> first, List<String> second, List<String> alone) {
+        FakeLlm llm = new FakeLlm();
+        llm.reply = ids -> {
+            List<String> ja = ids.size() == 1 ? alone : llm.requests.size() == 1 ? first : second;
+            return reply(ids).replace("訳r1", ja.get(0)).replace("訳r2", ja.get(1));
+        };
+        return llm;
+    }
+
+    static final List<Row> ARRIVALS = List.of(line(1, "1번이 도착했습니다"), line(2, "2번이 도착했습니다"));
+
+    @Test
+    void shiftFoundOnRetryAlsoDoubtsRowsKeptFromFirstAnswer() throws Exception {
+        // 첫 응답은 r2가 비어 밀림이 보이지 않고, 다시 물은 응답에서 보인다. r1은 하나씩 물어도 답을 못 받는다.
+        FakeLlm llm = arrivals(List.of("2番が到着", ""), List.of("2番が到着", "1番が到着"), List.of(".", "2番が到着しました"));
+
+        Translator.Result r = Translator.run(llm, ARRIVALS, SPEAKERS, Glossary.EMPTY, f -> {});
+
+        assertEquals(List.of(List.of("r1", "r2"), List.of("r1", "r2"), List.of("r1"), List.of("r2")),
+                llm.requests.stream().map(TranslatorTest::ids).toList());
+        assertEquals(List.of("2番が到着", "2番が到着しました"), r.rows().stream().map(Row::ja).toList());
+        assertEquals(List.of(List.of(Flag.TEXT_UNSURE), List.of()), r.rows().stream().map(Row::flags).toList());
+    }
+
+    @Test
+    void shiftVisibleOnlyAfterJoiningTwoAnswersIsAskedRowByRow() throws Exception {
+        // 두 응답 모두 한 행씩 비어 따로 보면 밀림이 보이지 않는다.
+        FakeLlm llm = arrivals(List.of("2番が到着", ""), List.of("", "1番が到着"), List.of("1番が到着", "2番が到着"));
+
+        Translator.Result r = Translator.run(llm, ARRIVALS, SPEAKERS, Glossary.EMPTY, f -> {});
+
+        assertEquals(List.of("1番が到着", "2番が到着"), r.rows().stream().map(Row::ja).toList());
+        assertTrue(r.rows().stream().allMatch(row -> row.flags().isEmpty()));
+    }
+
+    @Test
+    void oversizedAnswerToOneRowBatchIsAskedWithoutContext() throws Exception {
+        List<Row> rows = List.of(line(1, "오늘 경기 좋았어요"),
+                new Row("q1", RowKind.QUESTION_JA, null, null, null, "質問", List.of(2), List.of()), line(3, "네"));
+        FakeLlm llm = new FakeLlm() {
+            @Override
+            public Response complete(Request request) throws IOException {
+                Response r = super.complete(request);
+                return new Response(r.content().replace("訳r1", "今日の試合は良かったです")
+                        .replace("訳r3", user(request).contains("直前の文脈") ? LONG_JA : "はい"), null, "stop");
+            }
+        };
+
+        Translator.Result r = Translator.run(llm, rows, SPEAKERS, Glossary.EMPTY, f -> {});
+
+        assertEquals(List.of("r1", "r3", "r3"), llm.requests.stream().map(q -> ids(q).getFirst()).toList());
+        assertEquals("はい", r.rows().get(2).ja());
+        assertEquals(List.of(), r.rows().get(2).flags());
+    }
+
+    @Test
+    void checkpointGetsRowsAfterEachBatchButTheLast() throws Exception {
+        FakeLlm llm = new FakeLlm();
+        // 둘째 묶음(r9~r16)은 끝까지 불량이라 저장할 것이 없다.
+        llm.reply = ids -> Integer.parseInt(ids.getFirst().substring(1)) >= 9 && Integer.parseInt(ids.getFirst().substring(1)) <= 16
+                ? reply(ids).replace("訳", "한글") : reply(ids);
+        List<List<String>> saved = new ArrayList<>();
+
+        Translator.Result r = Translator.run(llm, lines(26), SPEAKERS, Glossary.EMPTY, f -> {},
+                rows -> saved.add(rows.stream().filter(x -> x.ja() != null).map(Row::id).toList()));
+
+        assertEquals(List.of(8, 16), saved.stream().map(List::size).toList());
+        assertEquals("r24", saved.getLast().getLast());
+        assertEquals(18, r.translations().size());
+        assertEquals(8, r.stats().failedRows());
+    }
+
+    @Test
+    void blankedContextRowIsShownAsUntranslated() throws Exception {
+        Row blanked = new Row("r1", RowKind.LINE, 1_000L, "S1", " ", " ", List.of(1), List.of());
+        FakeLlm llm = new FakeLlm();
+
+        Translator.run(llm, List.of(blanked, line(2)), SPEAKERS, Glossary.EMPTY, f -> {});
+
+        assertTrue(user(llm.requests.getFirst()).contains("→ (未翻訳)"));
+    }
+
     @Test
     void nothingToTranslateMakesNoRequest() throws Exception {
         FakeLlm llm = new FakeLlm();
