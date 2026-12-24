@@ -1,11 +1,13 @@
 package koja.ui;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
+import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.collections.FXCollections;
@@ -13,6 +15,7 @@ import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
@@ -47,7 +50,8 @@ import koja.ui.ReviewEdits.RowsLoadResult;
 
 /** 검수 화면: 왼쪽 영상, 오른쪽 행 표·편집 도구·숨긴 구간(D-033). 행을 누르면 그 시간으로 영상이 이동한다. */
 final class ReviewView extends SplitPane {
-    private final ObservableList<Row> rows = FXCollections.observableArrayList();
+    private final List<Row> rowItems = new ArrayList<>();
+    private final ObservableList<Row> rows = FXCollections.observableList(rowItems);
     private final TableView<Row> table = new TableView<>(rows);
     private final VideoPlayerPane player = new VideoPlayerPane();
 
@@ -85,7 +89,7 @@ final class ReviewView extends SplitPane {
         VBox.setVgrow(table, Priority.ALWAYS);
 
         getItems().addAll(player, right);
-        setDividerPositions(0.38);
+        setDividerPositions(0.3);
         updateActionButtons();
     }
 
@@ -140,6 +144,8 @@ final class ReviewView extends SplitPane {
     private void configureTable() {
         table.setEditable(true);
         table.setPlaceholder(new Label("행이 없습니다"));
+        // 창이 좁으면 글 칸만 줄인다. 플래그 열이 화면 밖으로 밀리면 `번역 확인`을 놓친다(D-100).
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_SUBSEQUENT_COLUMNS);
         table.getColumns().addAll(List.of(
                 column("시간", 68, r -> Timecode.format(r.startMs())),
                 kindColumn(),
@@ -147,6 +153,8 @@ final class ReviewView extends SplitPane {
                 textColumn("한국어", 270, r -> r.kind() == RowKind.QUESTION_JA ? "" : nullToEmpty(r.ko()), true),
                 textColumn("일본어", 270, r -> nullToEmpty(r.ja()), false),
                 flagColumn()));
+        // 이 정책에는 가로 스크롤이 없다. 모든 열과 세로 스크롤 막대가 들어갈 너비는 남긴다.
+        table.setMinWidth(table.getColumns().stream().mapToDouble(TableColumn::getMinWidth).sum() + 20);
 
         table.getSelectionModel().selectedIndexProperty().addListener((obs, oldIdx, newIdx) -> updateActionButtons());
         // 선택 변경이 아니라 클릭에 반응한다. 셀 편집 후 행이 교체될 때 영상이 다시 튀지 않게 하려고.
@@ -210,6 +218,10 @@ final class ReviewView extends SplitPane {
     void show(Project project, Path file) {
         Path video = ProjectFiles.playbackVideo(file, project);
         RowsLoadResult loadedRows = ReviewEdits.loadRowsResult(file, project);
+        // 행 id는 프로젝트마다 겹친다. 앞 프로젝트에서 편집하던 글이 새 프로젝트의 행에 들어가지 않게 한다.
+        if (activeCell != null) {
+            activeCell.discard();
+        }
         this.project = project;
         this.file = file;
         this.rowsResult = loadedRows.rows();
@@ -401,6 +413,7 @@ final class ReviewView extends SplitPane {
     private static TableColumn<Row, String> column(String title, double width, Function<Row, String> value) {
         TableColumn<Row, String> col = new TableColumn<>(title);
         col.setPrefWidth(width);
+        col.setMinWidth(width);
         col.setEditable(false);
         // 정렬하면 rows 자체가 재정렬돼 저장 순서가 바뀐다.
         col.setSortable(false);
@@ -411,6 +424,7 @@ final class ReviewView extends SplitPane {
     private TableColumn<Row, RowKind> kindColumn() {
         TableColumn<Row, RowKind> col = new TableColumn<>("종류");
         col.setPrefWidth(95);
+        col.setMinWidth(95);
         col.setSortable(false);
         col.setEditable(true);
         col.setCellValueFactory(c -> new ReadOnlyObjectWrapper<>(c.getValue().kind()));
@@ -441,6 +455,7 @@ final class ReviewView extends SplitPane {
     private TableColumn<Row, String> speakerColumn() {
         TableColumn<Row, String> col = new TableColumn<>("화자");
         col.setPrefWidth(120);
+        col.setMinWidth(120);
         col.setSortable(false);
         col.setEditable(true);
         col.setCellValueFactory(c -> new ReadOnlyStringWrapper(
@@ -457,7 +472,7 @@ final class ReviewView extends SplitPane {
     }
 
     private TableColumn<Row, String> flagColumn() {
-        TableColumn<Row, String> col = column("플래그", 210, ReviewCells::formatFlags);
+        TableColumn<Row, String> col = column("플래그", 170, ReviewCells::formatFlags);
         col.setCellFactory(c -> new TableCell<>() {
             @Override
             protected void updateItem(String item, boolean empty) {
@@ -483,6 +498,7 @@ final class ReviewView extends SplitPane {
     private TableColumn<Row, String> textColumn(
             String title, double width, Function<Row, String> value, boolean koColumn) {
         TableColumn<Row, String> col = column(title, width, value);
+        col.setMinWidth(80);
         col.setEditable(true);
         col.setCellFactory(c -> new ReviewCells.EditCell(
                 koColumn,
@@ -491,18 +507,44 @@ final class ReviewView extends SplitPane {
                     if (activeCell == cell) {
                         activeCell = null;
                     }
-                }));
-        col.setOnEditCommit(e -> {
-            int i = e.getTablePosition().getRow();
-            if (project == null || i < 0 || i >= project.rows().size()) {
-                return;
-            }
-            Project next = koColumn
-                    ? ReviewEdits.setRowKo(project, i, e.getNewValue())
-                    : ReviewEdits.setRowJa(project, i, e.getNewValue());
-            applyEdit(next, i);
-        });
+                },
+                (row, text) -> commitText(row.id(), text, koColumn)));
         return col;
+    }
+
+    /**
+     * 글 칸의 입력을 반영한다. 마우스를 누르고 떼는 사이에도 불리는데, 이때 표에 목록 변경을 알리면 선택이 풀리고 셀이 다시 배치돼
+     * 누르지 않은 행이 선택된다. 그래서 목록 값만 바꾸고, 보이는 그 행은 표가 셀을 바꾸는 처리를 끝낸 뒤 다시 그린다(D-100).
+     */
+    private void commitText(String rowId, String text, boolean koColumn) {
+        int i = rowIndex(rowId);
+        if (i < 0) {
+            return;
+        }
+        Project next = koColumn ? ReviewEdits.setRowKo(project, i, text) : ReviewEdits.setRowJa(project, i, text);
+        if (next == project) {
+            return;
+        }
+        project = next;
+        dirty = true;
+        rowItems.set(i, next.rows().get(i));
+        Platform.runLater(() -> {
+            for (Node node : table.lookupAll(".table-row-cell")) {
+                if (node instanceof TableRow<?> row && row.getIndex() == i) {
+                    row.updateIndex(i);
+                }
+            }
+            updateActionButtons();
+        });
+    }
+
+    private int rowIndex(String rowId) {
+        for (int i = 0; i < project.rows().size(); i++) {
+            if (project.rows().get(i).id().equals(rowId)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static String nullToEmpty(String s) {

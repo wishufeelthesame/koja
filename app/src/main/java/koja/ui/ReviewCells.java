@@ -12,6 +12,7 @@ import javafx.scene.control.TableCell;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TextField;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.util.StringConverter;
 import koja.core.Project.Flag;
 import koja.core.Project.Row;
@@ -269,22 +270,31 @@ final class ReviewCells {
         }
     }
 
-    /** TextFieldTableCell은 Enter 없이 저장하면 입력이 빠진다. 편집 중인 셀을 알려 commitActiveEdit에서 확정한다. */
+    /**
+     * 한국어·일본어 글 칸. 다른 칸을 누르거나 스크롤로 셀이 다른 행에 다시 쓰이면 JavaFX는 포커스를 옮기기 전에 편집을 취소한다.
+     * 그래서 Esc가 아닌 모든 취소에서 입력을 넘긴다. 그때 셀의 행 번호는 이미 바뀌었을 수 있어 편집을 시작한 행을 함께 넘긴다(D-100).
+     */
     static final class EditCell extends TableCell<Row, String> {
         private final TextField field = new TextField();
         private final boolean koColumn;
         private final Consumer<EditCell> onStart;
         private final Consumer<EditCell> onEnd;
+        private final BiConsumer<Row, String> onCommit;
         private String shown = "";
+        private Row editedRow;
 
-        EditCell(boolean koColumn, Consumer<EditCell> onStart, Consumer<EditCell> onEnd) {
+        EditCell(boolean koColumn, Consumer<EditCell> onStart, Consumer<EditCell> onEnd,
+                BiConsumer<Row, String> onCommit) {
             this.koColumn = koColumn;
             this.onStart = onStart;
             this.onEnd = onEnd;
+            this.onCommit = onCommit;
             field.setOnAction(e -> commitCurrentText());
-            field.setOnKeyPressed(e -> {
+            // TextField와 표도 Esc를 처리해 편집을 취소한다. 그보다 먼저 버려야 입력이 남지 않는다.
+            field.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
                 if (e.getCode() == KeyCode.ESCAPE) {
-                    cancelEdit();
+                    discard();
+                    e.consume();
                 }
             });
             field.focusedProperty().addListener((obs, was, focused) -> {
@@ -294,33 +304,29 @@ final class ReviewCells {
             });
         }
 
-        /** 고치지 않았으면 확정하지 않는다. TextField가 줄바꿈을 지우므로 그대로 확정하면 저장된 값이 바뀐다(D-096). */
+        /** 편집 중이면 끝내고 입력을 남긴다. */
         void commitCurrentText() {
-            if (!isEditing()) {
-                return;
-            }
-            if (field.getText().equals(shown)) {
-                cancelEdit();
-            } else {
-                commitEdit(field.getText());
-            }
+            cancelEdit();
         }
 
-        private void showInField(String value) {
-            field.setText(value == null ? "" : value);
-            shown = field.getText();
+        /** 편집 중이면 끝내고 입력을 버린다. */
+        void discard() {
+            editedRow = null;
+            cancelEdit();
         }
 
         @Override
         public void startEdit() {
             Row row = getTableRow() == null ? null : getTableRow().getItem();
-            if (koColumn && row != null && row.kind() == RowKind.QUESTION_JA) {
+            if (row == null || koColumn && row.kind() == RowKind.QUESTION_JA) {
                 return;
             }
             super.startEdit();
             if (isEditing()) {
                 onStart.accept(this);
-                showInField(getItem());
+                editedRow = row;
+                field.setText(getItem());
+                shown = field.getText();
                 setText(null);
                 setGraphic(field);
                 field.requestFocus();
@@ -330,22 +336,21 @@ final class ReviewCells {
 
         @Override
         public void cancelEdit() {
+            Row row = editedRow;
+            editedRow = null;
             super.cancelEdit();
             showText();
-        }
-
-        @Override
-        public void commitEdit(String value) {
-            super.commitEdit(value);
-            showText();
+            // 고치지 않았으면 넘기지 않는다. TextField가 줄바꿈을 지우므로 그대로 넘기면 저장된 값이 바뀐다(D-096).
+            if (row != null && !field.getText().equals(shown)) {
+                onCommit.accept(row, field.getText());
+            }
         }
 
         @Override
         protected void updateItem(String item, boolean empty) {
             super.updateItem(item, empty);
-            if (isEditing()) {
-                showInField(item);
-            } else {
+            // 편집 중에는 입력을 덮지 않는다. 다른 행에 다시 쓰이는 셀이면 곧이어 cancelEdit이 불린다.
+            if (!isEditing()) {
                 showText();
             }
         }
