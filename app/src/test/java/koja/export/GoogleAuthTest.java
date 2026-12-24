@@ -10,6 +10,8 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
@@ -148,5 +150,72 @@ class GoogleAuthTest {
     @Test
     void notSignedIn() {
         assertThrows(IOException.class, auth::accessToken);
+    }
+
+    /** 브라우저 대신 루프백에 답을 보낸다. */
+    private static void answer(URI authUri, String query) {
+        Map<String, String> q = LoopbackReceiver.query(authUri.getRawQuery());
+        URI callback = URI.create(q.get("redirect_uri") + "?" + query + "&state=" + q.get("state"));
+        HttpClient.newHttpClient().sendAsync(HttpRequest.newBuilder(callback).build(), HttpResponse.BodyHandlers.discarding());
+    }
+
+    @Test
+    void savedClientRoundTrip() throws Exception {
+        assertEquals(Optional.empty(), GoogleAuth.Client.saved(store));
+        response = "{\"access_token\":\"at1\",\"expires_in\":3600,\"refresh_token\":\"rt1\"}";
+        assertEquals("at1", auth.authorize(uri -> answer(uri, "code=c"), Duration.ofSeconds(5), true));
+        assertEquals(Optional.of(new GoogleAuth.Client("cid", "csecret")), GoogleAuth.Client.saved(store));
+        GoogleAuth.Client.forgetSaved(store);
+        assertEquals(Optional.empty(), GoogleAuth.Client.saved(store));
+        assertTrue(auth.signedIn());
+    }
+
+    @Test
+    void failedSignInDoesNotSaveClient() {
+        status = 401;
+        response = "{\"error\":\"invalid_client\",\"error_description\":\"Unauthorized\"}";
+        IOException e = assertThrows(IOException.class,
+                () -> auth.authorize(uri -> answer(uri, "code=c"), Duration.ofSeconds(5), true));
+        assertTrue(e.getMessage().contains("invalid_client"));
+        assertThrows(IOException.class,
+                () -> auth.authorize(uri -> answer(uri, "error=access_denied"), Duration.ofSeconds(5), true));
+        assertThrows(IOException.class, () -> auth.authorize(uri -> {}, Duration.ofMillis(50), true));
+        assertThrows(InterruptedException.class,
+                () -> auth.authorize(uri -> Thread.currentThread().interrupt(), Duration.ofSeconds(5), true));
+        assertEquals(Map.of(), store.map);
+    }
+
+    @Test
+    void expiredRefreshTokenContinuesToSignIn() throws Exception {
+        store.put(GoogleAuth.refreshKey("cid"), "rt-old");
+        status = 400;
+        response = "{\"error\":\"invalid_grant\"}";
+        String token = auth.authorize(uri -> {
+            status = 200;
+            response = "{\"access_token\":\"at2\",\"expires_in\":3600,\"refresh_token\":\"rt-new\"}";
+            answer(uri, "code=c");
+        }, Duration.ofSeconds(5), false);
+        assertEquals("at2", token);
+        assertEquals(Map.of(GoogleAuth.refreshKey("cid"), "rt-new"), store.map);
+    }
+
+    @Test
+    void serverErrorDoesNotOpenBrowser() {
+        store.put(GoogleAuth.refreshKey("cid"), "rt1");
+        status = 503;
+        response = "{\"error\":\"backend_error\"}";
+        boolean[] opened = new boolean[1];
+        assertThrows(IOException.class, () -> auth.authorize(uri -> opened[0] = true, Duration.ofMillis(50), false));
+        assertFalse(opened[0]);
+        assertTrue(store.map.containsKey(GoogleAuth.refreshKey("cid")));
+    }
+
+    @Test
+    void enteredClientIsStrippedAndChecked() {
+        assertEquals(new GoogleAuth.Client("id", "secret"), GoogleAuth.Client.entered(" id\n", "\tsecret "));
+        assertThrows(IllegalArgumentException.class, () -> GoogleAuth.Client.entered(" ", "secret"));
+        assertThrows(IllegalArgumentException.class, () -> GoogleAuth.Client.entered("id", null));
+        assertThrows(IllegalArgumentException.class, () -> GoogleAuth.Client.entered("아이디", "secret"));
+        assertThrows(IllegalArgumentException.class, () -> GoogleAuth.Client.entered("i\nd", "secret"));
     }
 }

@@ -45,6 +45,9 @@ public final class KojaApp extends Application {
         MenuItem save = new MenuItem("저장");
         save.setAccelerator(KeyCombination.keyCombination("Shortcut+S"));
         save.setOnAction(e -> save());
+        MenuItem export = new MenuItem("Google 시트로 내보내기…");
+        export.setAccelerator(KeyCombination.keyCombination("Shortcut+E"));
+        export.setOnAction(e -> exportOpen());
         MenuItem settings = new MenuItem("설정…");
         settings.setAccelerator(KeyCombination.keyCombination("Shortcut+,"));
         settings.setOnAction(e -> SettingsDialog.show(stage));
@@ -52,7 +55,7 @@ public final class KojaApp extends Application {
         process.setAccelerator(KeyCombination.keyCombination("Shortcut+R"));
         process.setOnAction(e -> processOpen());
         MenuBar menus = new MenuBar(
-                new Menu("파일", null, importItem, open, dummy, save, new SeparatorMenuItem(), settings),
+                new Menu("파일", null, importItem, open, dummy, save, export, new SeparatorMenuItem(), settings),
                 new Menu("처리", null, process));
 
         stage.setTitle("koja");
@@ -182,6 +185,21 @@ public final class KojaApp extends Application {
 
     private void process(Path file) {
         PipelineDialog.run(stage, file, project -> open(file), () -> open(file));
+    }
+
+    /** 저장 안 한 편집도 화면에 보이는 그대로 내보낸다. */
+    private void exportOpen() {
+        review.commitActiveEdit();
+        Project edited = review.edited();
+        if (edited == null || edited.rows().isEmpty()) {
+            error("내보낼 수 없습니다", new IOException(edited == null
+                    ? "먼저 프로젝트를 가져오거나 여세요." : "내보낼 행이 없습니다. 먼저 처리를 실행하세요."));
+            return;
+        }
+        ExportDialog.show(stage, edited, getHostServices(), meta -> {
+            review.editMeta(meta);
+            return review.edited();
+        });
     }
 
     private void createDummy() {
