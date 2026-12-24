@@ -73,43 +73,18 @@ class StructuredRowsTest {
     }
 
     @Test
-    void newRowOnSymbolOnlyLineBreaksOnlyAtSentenceEnd() {
-        // LINE은 newRow=true가 프롬프트 기본값이라, 문장 중간의 기호에 붙은 표시로는 행을 나누지 않는다(D-111).
-        for (String symbol : List.of("「", "…", ",", "-", "♪")) {
-            Chunk out = StructuredRows.toRows(List.of(item(1, Action.LINE, true), item(2, Action.LINE, true),
-                    item(3, Action.LINE, false)), koreanAround(symbol));
-            assertEquals(List.of(List.of(1, 3)), unitIds(out), symbol);
-            assertEquals(List.of(2), out.ignored());
+    void newRowOnSymbolOnlyLineAlwaysStartsNewRow() {
+        // 기호만으로는 앞 문장이 끝났는지 알 수 없다. 두 문장을 한 행으로 묶으면 둘째 문장의 시각이 사라지므로 늘 나눈다(D-088·D-111).
+        for (String symbol : List.of("…", "...", "-", "- -", "♪", "「", ".", "。")) {
+            for (String lang : List.of("ko", "ja")) {
+                Map<Integer, Unit> units = map(unit(1, 1, 0, "S1", "ko", "감사합니다", null),
+                        unit(2, 2, 1_000, "S1", lang, symbol, null), unit(3, 3, 2_000, "S1", "ko", "다음 질문이요", null));
+                Chunk out = StructuredRows.toRows(List.of(item(1, Action.LINE, true), item(2, Action.LINE, true),
+                        item(3, Action.LINE, false)), units);
+                assertEquals(List.of(List.of(1), List.of(3)), unitIds(out), lang + symbol);
+                assertEquals(List.of(2), out.ignored());
+            }
         }
-        // 문장 끝 부호가 따로 떨어진 절이면 앞 문장은 끝났다. 앞 절에는 부호가 없어 canMerge가 알 수 없다.
-        for (String symbol : List.of(".", "?", "。", "！")) {
-            Chunk out = StructuredRows.toRows(List.of(item(1, Action.LINE, true), item(2, Action.LINE, true),
-                    item(3, Action.LINE, false)), koreanAround(symbol));
-            assertEquals(List.of(List.of(1), List.of(3)), unitIds(out), symbol);
-            assertEquals(List.of(2), out.ignored());
-        }
-        // 기호 뒤 절이 스스로 새 행이라고 하면 그대로 나눈다.
-        assertEquals(List.of(List.of(1), List.of(3)), unitIds(StructuredRows.toRows(List.of(item(1, Action.LINE, true),
-                item(2, Action.LINE, true), item(3, Action.LINE, true)), koreanAround("…"))));
-    }
-
-    @Test
-    void newRowOnSymbolOnlyLineStillBreaksWhenEitherSideEndsSentence() {
-        List<Item> items = List.of(item(1, Action.LINE, true), item(2, Action.LINE, true), item(3, Action.LINE, false));
-        // 한국어 후보가 없거나 후보에 부호가 없어도 1차 원문의 문장 끝 부호를 본다. 부호 뒤에 다른 기호가 붙어도 문장 끝이다.
-        for (Unit symbol : List.of(unit(2, 2, 1_000, "S1", "ja", "。", null), unit(2, 2, 1_000, "S1", "ja", "。", "- -"),
-                unit(2, 2, 1_000, "S1", "ja", "「", "."), unit(2, 2, 1_000, "S1", "ko", ".」", null))) {
-            Map<Integer, Unit> units = map(unit(1, 1, 0, "S1", "ko", "앞 문장", null), symbol,
-                    unit(3, 3, 2_000, "S1", "ko", "뒤 문장", null));
-            assertEquals(List.of(List.of(1), List.of(3)), unitIds(StructuredRows.toRows(items, units)), symbol.toString());
-        }
-    }
-
-    @Test
-    void newRowOnSymbolOnlyLineStillSeparatesKoreanQuestions() {
-        Chunk out = StructuredRows.toRows(List.of(item(1, Action.QUESTION_KO, true), item(2, Action.LINE, true),
-                item(3, Action.QUESTION_KO, false)), koreanAround("…"));
-        assertEquals(List.of(List.of(1), List.of(3)), unitIds(out));
     }
 
     static Map<Integer, Unit> koreanAround(String symbol) {

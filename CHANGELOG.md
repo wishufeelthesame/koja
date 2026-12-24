@@ -6,6 +6,7 @@ PR마다 `Unreleased`에 한 줄씩 추가한다. 릴리스할 때 `Unreleased`�
 ## Unreleased
 
 ### 추가
+- 5단계 구조화 회귀 테스트: 기호뿐인 단위의 새 행 표시, 겹친 단어의 한국어 후보 경계, 화자 미배정 질문, 한국어 후보가 빈 행의 시작 시각. 동작은 그대로다(D-111)
 - 맥 설치·첫 실행 안내(`README.md`: 임시 서명 Gatekeeper 차단 시 시스템 설정 "그래도 열기"·`xattr` 해제 방법, 번들 `llama-server` 기준 최소 macOS 13.3 이상 명시)와 이번 목표 워커 추가 결정(D-097)
 - Google 시트 내보내기(D-090~D-093): 파일 → Google 시트로 내보내기…(Ctrl/Cmd+E, `koja.ui.ExportDialog`)에서 영상 정보·드라이브 폴더·OAuth 클라이언트를 받아 로그인 → 새 시트 만들기 → 내용 쓰기. 배치·서식·검수 표시(`koja.export.SheetLayout`), Drive·Sheets 호출과 실패·취소 때 만든 시트 삭제(`SheetsExporter`), 클라이언트 OS 보관소 저장·만료된 로그인 이어 하기(`GoogleAuth.authorize`). 실제 구글 계정 확인은 남음
 - 처리 창(`koja.ui.PipelineDialog`) 7단계 번역·설정 용어집 연결(D-080·D-081·D-087): 구조화와 같은 `Opener<LlmClient>`로 `llama-server` 세션을 이어 써 한국어 행(`LINE`·`QUESTION_KO`)의 빈 `ja`를 채우고, 설정(`AppSettings`)의 LLM 모델·용어집(`LocalEngines.glossaryDir()`)을 번역 단계에 반영(`Pipeline.run` 설정 용어집 오버로드, 번역 전 용어집 사전 검증·번역 단독 이어 하기 LLM 필요 판정·가져오기 `translation.json` 덮어쓰기 방지, `ProjectLock` + `ProjectStore` SHA-256 지문으로 검수 저장과 파이프라인 저장 간 충돌 감지 포함)
@@ -78,7 +79,6 @@ PR마다 `Unreleased`에 한 줄씩 추가한다. 릴리스할 때 `Unreleased`�
 - `--enable-native-access`에 `javafx.media` 추가(영상 재생 시 native access 경고 제거)
 
 ### 수정
-- 5단계 구조화에서 문장 중간의 기호(`…`, `「` 등)에 대사 새 행 표시가 붙으면 한 문장이 두 행으로 갈리던 문제(D-111)
 - 검수 화면에서 한국어·일본어 칸을 고치다 다른 행·칸을 누르거나 스크롤하면 입력이 사라지던 문제. Esc로 취소할 때만 버리고, 그 밖에는 편집을 시작한 행에 남긴다(D-100)
 - 검수 화면의 기본 창 너비에서 플래그 열(`번역 확인`)이 보이지 않던 문제. 한국어·일본어 열이 남는 너비를 나눠 쓰고(표가 아주 좁으면 가로 스크롤), 영상 쪽 기본 너비를 38%에서 30%로 줄인다(D-100)
 - 설정 창과 구간이 여럿인 행의 분리 창에서 아래 단추가 잘리던 문제. 창 높이를 내용에 맞춘다(D-100)

@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import koja.core.Project.Flag;
 import koja.core.Project.Row;
@@ -29,7 +28,6 @@ public final class StructuredRows {
     static final long MAX_MERGE_CUR_MS = 4_500;
     /** 같은 화자라도 이만큼 쉬었다 말하면 새 행이다(검수 때 그 시각으로 이동). 값은 추정, eval/로 조정. */
     static final long MAX_MERGE_GAP_MS = 2_000;
-    private static final Pattern SENTENCE_END = Pattern.compile("[.?!。？！]");
     private static final String KOREAN = "ko";
     private static final String JAPANESE = "ja";
 
@@ -55,9 +53,7 @@ public final class StructuredRows {
                 // 다만 여기서 새 행을 시작한다던 표시는 남긴다. 그 분류가 쓰는 영역의 다음 단위가 새 행을 연다.
                 if (it.newRow()) {
                     switch (it.action()) {
-                        // LINE은 newRow=true가 프롬프트 기본값이라 대사 문장 중간의 기호에도 붙는다. 그때만 표시를 무시한다(D-111).
-                        case LINE -> ko = ko != null && ko.kind == RowKind.LINE && !hasSentenceEnd(u) ? ko : null;
-                        case QUESTION_KO -> ko = null;
+                        case LINE, QUESTION_KO -> ko = null;
                         case QUESTION_JA -> ja = null;
                         case BOTH_JA_LINE -> {
                             ko = null;
@@ -176,11 +172,6 @@ public final class StructuredRows {
         long ms = prev.endMs() - units.get(row.ids.getFirst()).startMs();
         return cur < MAX_MERGE_CUR_HANGUL && ms < MAX_MERGE_CUR_MS && u.startMs() - prev.endMs() < MAX_MERGE_GAP_MS
                 && cur + ClauseSplitter.hangul(koText(u)) <= MAX_MERGE_TOTAL_HANGUL;
-    }
-
-    /** 기호뿐인 단위용. 한국어 후보가 비어 있을 수 있어 1차 원문도 보고, {@code 。」}처럼 뒤에 다른 기호가 붙어도 문장 끝으로 본다. */
-    private static boolean hasSentenceEnd(Unit u) {
-        return SENTENCE_END.matcher(u.text() + koText(u)).find();
     }
 
     /** 한국어 행에 들어가는 텍스트: 한국어 단위는 1차 원문, 아니면 한국어 후보, 후보가 없으면 빈 값(D-040·D-071). */
