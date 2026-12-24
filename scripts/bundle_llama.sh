@@ -366,7 +366,9 @@ else
       download "$WIN_URL" "$WIN_SHA256" "$work/$WIN_ARCHIVE"
       download "$LICENSE_URL" "$LICENSE_SHA256" "$stage/LICENSE"
       # llama-server.exe 실행과 동적 백엔드 로딩에 필요한 DLL만 푼다(CUDA 런타임은 공유 cuda/에 둔다, D-060).
-      unzip -q -j "$work/$WIN_ARCHIVE" \
+      # Git Bash에는 unzip이 없을 수 있고 tar는 zip을 못 푸는 GNU tar라 윈도우 기본 bsdtar를 전체 경로로 부른다.
+      # 윈도우 프로그램에 한글·공백 임시 경로를 넘기지 않게 폴더를 옮겨 상대 경로만 쓴다.
+      (cd "$stage" && "$(cygpath -S)/tar.exe" -xf "../$WIN_ARCHIVE" \
         "llama-server.exe" \
         "llama-server-impl.dll" \
         "llama.dll" \
@@ -378,8 +380,7 @@ else
         "ggml-rpc.dll" \
         "ggml-cpu-*.dll" \
         "libomp.dll" \
-        "LICENSE-LLVM-OpenMP" \
-        -d "$stage"
+        "LICENSE-LLVM-OpenMP")
     fi
     printf '%s\n' "$notice" > "$stage/NOTICE.txt"
     printf 'koja-llama-bundle-v1\n' > "$stage/.koja-llama-bundle"
@@ -389,7 +390,7 @@ else
     cuda_stage="$work/cuda"
     mkdir -p "$cuda_stage"
     download "$WIN_CUDART_URL" "$WIN_CUDART_SHA256" "$work/$WIN_CUDART_ARCHIVE"
-    unzip -q -j "$work/$WIN_CUDART_ARCHIVE" "${CUDA_FILES[@]}" -d "$cuda_stage"
+    (cd "$cuda_stage" && "$(cygpath -S)/tar.exe" -xf "../$WIN_CUDART_ARCHIVE" "${CUDA_FILES[@]}")
     download "$CUDA_LICENSE_URL" "$CUDA_LICENSE_SHA256" "$cuda_stage/LICENSE.txt"
     printf '%s\n' "$cuda_notice" > "$cuda_stage/NOTICE.txt"
   fi

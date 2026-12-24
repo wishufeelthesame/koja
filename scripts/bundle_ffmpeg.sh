@@ -84,7 +84,10 @@ else
     cp "$src/COPYING.LGPLv2.1" "$stage/"
   else
     download "$WIN_URL" "$WIN_SHA256" "$work/ffmpeg.zip"
-    unzip -q -j "$work/ffmpeg.zip" "$WIN_NAME/bin/ffmpeg.exe" "$WIN_NAME/LICENSE.txt" -d "$stage"
+    # Git Bash에는 unzip이 없을 수 있고 tar는 zip을 못 푸는 GNU tar라 윈도우 기본 bsdtar를 전체 경로로 부른다.
+    # 윈도우 프로그램에 한글·공백 임시 경로를 넘기지 않게 폴더를 옮겨 상대 경로만 쓴다.
+    (cd "$work" && "$(cygpath -S)/tar.exe" -xf ffmpeg.zip "$WIN_NAME/bin/ffmpeg.exe" "$WIN_NAME/LICENSE.txt")
+    mv "$work/$WIN_NAME/bin/ffmpeg.exe" "$work/$WIN_NAME/LICENSE.txt" "$stage/"
   fi
   printf '%s\n' "$notice" > "$stage/NOTICE.txt"
 fi
