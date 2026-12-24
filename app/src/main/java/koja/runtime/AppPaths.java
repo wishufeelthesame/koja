@@ -85,7 +85,7 @@ public final class AppPaths {
             }
             Path installDir = windowsInstallDir(appPath, osName);
             if (installDir != null && overlaps(dir, installDir)) {
-                throw new IllegalStateException("환경 변수 " + ENV_DATA_DIR + "가 설치 폴더 안을 가리킵니다: " + dir
+                throw new IllegalStateException("환경 변수 " + ENV_DATA_DIR + "가 설치 폴더와 겹칩니다: " + dir
                         + "\n설치 폴더는 제거·업그레이드 때 통째로 지워지므로 그 밖의 폴더를 지정하세요.");
             }
             return dir;

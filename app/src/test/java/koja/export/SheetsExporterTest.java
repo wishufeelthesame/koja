@@ -54,6 +54,7 @@ class SheetsExporterTest {
     private final CancelToken cancel = new CancelToken();
     private final Project project = SheetLayoutTest.project(new Meta("제목", "", List.of()),
             SheetLayoutTest.line("a", 398_000, "S1", "가", "あ"));
+    private volatile int sheetId = 42;
     private volatile Reply write = new Reply(200, "{}");
     private volatile Reply delete = new Reply(204, "");
     /** 이 호출이 오면 도착을 알리고 release까지 응답을 미룬다. */
@@ -101,7 +102,7 @@ class SheetsExporterTest {
         Reply reply = switch (name) {
             case CREATE -> creates.isEmpty()
                     ? new Reply(200, "{\"id\":\"sheet1\",\"webViewLink\":\"" + URL + "\"}") : creates.remove();
-            case READ -> new Reply(200, "{\"sheets\":[{\"properties\":{\"sheetId\":42,"
+            case READ -> new Reply(200, "{\"sheets\":[{\"properties\":{\"sheetId\":" + sheetId + ","
                     + "\"gridProperties\":{\"rowCount\":2,\"columnCount\":26}}}]}");
             case WRITE -> write;
             default -> delete;
@@ -160,6 +161,21 @@ class SheetsExporterTest {
         assertEquals(3, grow.path("gridProperties").path("rowCount").asInt());
         for (JsonNode sheetId : requests.findValues("sheetId")) {
             assertEquals(42, sheetId.asInt());
+        }
+    }
+
+    /** 새 시트의 첫 탭은 sheetId가 0이다. 기본값이라고 빠뜨리면 구글이 요청을 거부한다. */
+    @Test
+    void firstSheetIdIsZero() throws Exception {
+        sheetId = 0;
+        export(null);
+        List<JsonNode> ids = MAPPER.readTree(calls.getLast().body()).path("requests").findValues("sheetId");
+        assertFalse(ids.isEmpty());
+        for (JsonNode id : ids) {
+            assertTrue(id.isInt() && id.asInt() == 0, id.toString());
+        }
+        for (JsonNode range : MAPPER.readTree(calls.getLast().body()).findValues("range")) {
+            assertTrue(range.has("sheetId"), range.toString());
         }
     }
 
@@ -277,6 +293,15 @@ class SheetsExporterTest {
         cancel.cancel();
         assertThrows(CancellationException.class, () -> export(null));
         assertEquals(List.of(), names());
+    }
+
+    /** 완료가 먼저 확정되면 늦은 취소는 먹지 않는다. 시트가 남는데 취소·정리 중이라고 보이면 안 된다. */
+    @Test
+    void cancelAfterFinishIsIgnored() throws Exception {
+        export(null);
+        assertFalse(cancel.cancel());
+        assertFalse(cancel.isCancelled());
+        assertEquals(List.of(CREATE, READ, WRITE), names());
     }
 
     /** 처리 창처럼 cancel을 켠 뒤 작업 스레드를 interrupt하고, 작업이 던진 예외를 돌려준다. */
