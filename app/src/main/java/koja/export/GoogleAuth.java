@@ -6,6 +6,7 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -73,7 +74,12 @@ public final class GoogleAuth {
             return v;
         }
 
+        /** 저장한 클라이언트와 그 로그인을 지운다. 중간에 실패해도 다시 지울 수 있게 토큰을 찾는 ID는 토큰 뒤에 지운다(D-098). */
         public static void forgetSaved(SecretStore secrets) throws IOException {
+            Optional<String> id = secrets.get(CLIENT_ID_KEY);
+            if (id.isPresent()) {
+                secrets.delete(refreshKey(id.get()));
+            }
             secrets.delete(CLIENT_ID_KEY);
             secrets.delete(CLIENT_SECRET_KEY);
         }
@@ -90,22 +96,24 @@ public final class GoogleAuth {
     private final HttpClient http;
     private final URI authEndpoint;
     private final URI tokenEndpoint;
+    private final Duration timeout;
     private String accessToken;
     private Instant accessExpiry = Instant.EPOCH;
 
     public GoogleAuth(Client client, SecretStore secrets) {
         this(client, secrets, HttpClient.newHttpClient(),
                 URI.create("https://accounts.google.com/o/oauth2/v2/auth"),
-                URI.create("https://oauth2.googleapis.com/token"));
+                URI.create("https://oauth2.googleapis.com/token"), Duration.ofSeconds(30));
     }
 
-    GoogleAuth(Client client, SecretStore secrets, HttpClient http, URI authEndpoint, URI tokenEndpoint) {
+    GoogleAuth(Client client, SecretStore secrets, HttpClient http, URI authEndpoint, URI tokenEndpoint, Duration timeout) {
         this.client = client;
         this.secrets = secrets;
         this.refreshKey = refreshKey(client.id());
         this.http = http;
         this.authEndpoint = authEndpoint;
         this.tokenEndpoint = tokenEndpoint;
+        this.timeout = timeout;
     }
 
     public boolean signedIn() throws IOException {
@@ -114,12 +122,13 @@ public final class GoogleAuth {
 
     /**
      * 로그인돼 있으면 저장된 토큰으로, 아니면 브라우저 로그인으로 액세스 토큰을 받는다.
-     * saveClient면 토큰을 받은 뒤에만 클라이언트를 저장한다. 먼저 저장하면 틀린 ID를 되돌릴 수 없다(D-092).
+     * saveClient면 새로 입력한 클라이언트다. 다른 계정을 고를 수 있게 남은 토큰을 쓰지 않고 브라우저로 로그인하며(D-098),
+     * 토큰을 받은 뒤에만 클라이언트를 저장한다. 먼저 저장하면 틀린 ID를 되돌릴 수 없다(D-092).
      */
     public synchronized String authorize(Consumer<URI> openBrowser, Duration timeout, boolean saveClient)
             throws IOException, InterruptedException {
         String token = null;
-        if (signedIn()) {
+        if (!saveClient && signedIn()) {
             try {
                 token = accessToken();
             } catch (TokenException e) {
@@ -228,11 +237,16 @@ public final class GoogleAuth {
         form.put("client_id", client.id());
         form.put("client_secret", client.secret());
         HttpRequest req = HttpRequest.newBuilder(tokenEndpoint)
-                .timeout(Duration.ofSeconds(30))
+                .timeout(timeout)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(encode(form)))
                 .build();
-        HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> res;
+        try {
+            res = SheetsExporter.send(http, req, true);
+        } catch (HttpTimeoutException e) {
+            throw new IOException("구글 로그인 서버의 응답을 기다리다 시간이 지났습니다. 다시 시도하세요.", e);
+        }
         JsonNode body;
         try {
             body = MAPPER.readTree(res.body());

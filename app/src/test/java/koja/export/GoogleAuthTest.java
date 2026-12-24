@@ -3,6 +3,7 @@ package koja.export;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
@@ -20,6 +21,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import koja.runtime.SecretStore;
 import org.junit.jupiter.api.AfterEach;
@@ -53,6 +57,11 @@ class GoogleAuthTest {
     private GoogleAuth auth;
     private volatile int status = 200;
     private volatile String response;
+    /** 켜면 머리글과 본문 첫 바이트만 보내고 release까지 멈춘다. */
+    private volatile boolean stallBody;
+    private final CountDownLatch stalled = new CountDownLatch(1);
+    private final CountDownLatch release = new CountDownLatch(1);
+    private ExecutorService handlers;
 
     @BeforeEach
     void start() throws IOException {
@@ -61,18 +70,36 @@ class GoogleAuthTest {
             tokenRequests.add(LoopbackReceiver.query(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
             byte[] body = response.getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(status, body.length);
-            ex.getResponseBody().write(body);
+            if (stallBody) {
+                ex.getResponseBody().write(body, 0, 1);
+                ex.getResponseBody().flush();
+                stalled.countDown();
+                try {
+                    release.await(20, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            ex.getResponseBody().write(body, stallBody ? 1 : 0, body.length - (stallBody ? 1 : 0));
             ex.close();
         });
+        handlers = Executors.newCachedThreadPool();
+        tokenServer.setExecutor(handlers);
         tokenServer.start();
+        auth = auth(Duration.ofSeconds(30));
+    }
+
+    private GoogleAuth auth(Duration timeout) {
         URI base = URI.create("http://127.0.0.1:" + tokenServer.getAddress().getPort());
-        auth = new GoogleAuth(new GoogleAuth.Client("cid", "csecret"), store, HttpClient.newHttpClient(),
-                base.resolve("/auth"), base.resolve("/token"));
+        return new GoogleAuth(new GoogleAuth.Client("cid", "csecret"), store, HttpClient.newHttpClient(),
+                base.resolve("/auth"), base.resolve("/token"), timeout);
     }
 
     @AfterEach
     void stop() {
+        release.countDown();
         tokenServer.stop(0);
+        handlers.shutdownNow();
     }
 
     @Test
@@ -165,9 +192,63 @@ class GoogleAuthTest {
         response = "{\"access_token\":\"at1\",\"expires_in\":3600,\"refresh_token\":\"rt1\"}";
         assertEquals("at1", auth.authorize(uri -> answer(uri, "code=c"), Duration.ofSeconds(5), true));
         assertEquals(Optional.of(new GoogleAuth.Client("cid", "csecret")), GoogleAuth.Client.saved(store));
+    }
+
+    @Test
+    void reenteringClientForgetsItsLogin() throws Exception {
+        response = "{\"access_token\":\"at-old\",\"expires_in\":3600,\"refresh_token\":\"rt-old\"}";
+        auth.authorize(uri -> answer(uri, "code=c"), Duration.ofSeconds(5), true);
+        store.put(GoogleAuth.refreshKey("other"), "rt-other");
+
         GoogleAuth.Client.forgetSaved(store);
-        assertEquals(Optional.empty(), GoogleAuth.Client.saved(store));
-        assertTrue(auth.signedIn());
+        // 저장한 클라이언트와 그 로그인만 지운다. 다른 ID를 입력해도 옛 토큰이 남지 않는다.
+        assertEquals(Map.of(GoogleAuth.refreshKey("other"), "rt-other"), store.map);
+        GoogleAuth.Client.forgetSaved(store);
+    }
+
+    @Test
+    void newlyEnteredClientAlwaysOpensBrowser() throws Exception {
+        // 앞 버전에서 다시 입력했거나 환경 변수로 로그인했던 ID는 토큰이 남아 있을 수 있다.
+        store.put(GoogleAuth.refreshKey("cid"), "rt-old");
+        response = "{\"access_token\":\"at-new\",\"expires_in\":3600,\"refresh_token\":\"rt-new\"}";
+        boolean[] opened = new boolean[1];
+        auth.authorize(uri -> {
+            opened[0] = true;
+            answer(uri, "code=c");
+        }, Duration.ofSeconds(5), true);
+        assertTrue(opened[0]);
+        assertEquals("rt-new", store.map.get(GoogleAuth.refreshKey("cid")));
+        assertEquals(List.of("authorization_code"), tokenRequests.stream().map(r -> r.get("grant_type")).toList());
+    }
+
+    @Test
+    void stalledTokenBodyTimesOut() {
+        store.put(GoogleAuth.refreshKey("cid"), "rt1");
+        response = "{\"access_token\":\"at1\",\"expires_in\":3600}";
+        stallBody = true;
+        IOException e = assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertThrows(IOException.class,
+                () -> auth(Duration.ofMillis(300)).authorize(uri -> {}, Duration.ofSeconds(5), false)));
+        assertTrue(e.getMessage().contains("시간이 지났습니다"), e.getMessage());
+        assertEquals("rt1", store.map.get(GoogleAuth.refreshKey("cid")));
+    }
+
+    @Test
+    void cancelDuringStalledTokenBodyReturnsAtOnce() throws Exception {
+        store.put(GoogleAuth.refreshKey("cid"), "rt1");
+        response = "{\"access_token\":\"at1\",\"expires_in\":3600}";
+        stallBody = true;
+        CompletableFuture<Throwable> thrown = new CompletableFuture<>();
+        Thread worker = Thread.ofPlatform().daemon().start(() -> {
+            try {
+                auth.accessToken();
+                thrown.complete(null);
+            } catch (Throwable t) {
+                thrown.complete(t);
+            }
+        });
+        assertTrue(stalled.await(5, TimeUnit.SECONDS));
+        worker.interrupt(); // 내보내기 창의 취소가 하는 일
+        assertEquals(InterruptedException.class, thrown.get(3, TimeUnit.SECONDS).getClass());
     }
 
     @Test
