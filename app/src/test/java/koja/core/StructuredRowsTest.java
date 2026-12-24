@@ -93,6 +93,25 @@ class StructuredRowsTest {
                 item(2, Action.LINE, true), item(3, Action.LINE, true)), koreanAround("…"))));
     }
 
+    @Test
+    void newRowOnSymbolOnlyLineStillBreaksWhenEitherSideEndsSentence() {
+        List<Item> items = List.of(item(1, Action.LINE, true), item(2, Action.LINE, true), item(3, Action.LINE, false));
+        // 한국어 후보가 없거나 후보에 부호가 없어도 1차 원문의 문장 끝 부호를 본다. 부호 뒤에 다른 기호가 붙어도 문장 끝이다.
+        for (Unit symbol : List.of(unit(2, 2, 1_000, "S1", "ja", "。", null), unit(2, 2, 1_000, "S1", "ja", "。", "- -"),
+                unit(2, 2, 1_000, "S1", "ja", "「", "."), unit(2, 2, 1_000, "S1", "ko", ".」", null))) {
+            Map<Integer, Unit> units = map(unit(1, 1, 0, "S1", "ko", "앞 문장", null), symbol,
+                    unit(3, 3, 2_000, "S1", "ko", "뒤 문장", null));
+            assertEquals(List.of(List.of(1), List.of(3)), unitIds(StructuredRows.toRows(items, units)), symbol.toString());
+        }
+    }
+
+    @Test
+    void newRowOnSymbolOnlyLineStillSeparatesKoreanQuestions() {
+        Chunk out = StructuredRows.toRows(List.of(item(1, Action.QUESTION_KO, true), item(2, Action.LINE, true),
+                item(3, Action.QUESTION_KO, false)), koreanAround("…"));
+        assertEquals(List.of(List.of(1), List.of(3)), unitIds(out));
+    }
+
     static Map<Integer, Unit> koreanAround(String symbol) {
         return map(unit(1, 1, 0, "S1", "ko", "앞 조각", null), unit(2, 2, 1_000, "S1", "ko", symbol, null),
                 unit(3, 3, 2_000, "S1", "ko", "뒤 조각", null));

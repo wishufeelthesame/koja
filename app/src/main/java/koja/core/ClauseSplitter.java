@@ -70,10 +70,8 @@ public final class ClauseSplitter {
         bounds[0] = Long.MIN_VALUE;
         bounds[pieces.size()] = Long.MAX_VALUE;
         for (int i = 1; i < pieces.size(); i++) {
-            long start = pieces.get(i).getFirst().startMs();
             long prevEnd = pieces.get(i - 1).stream().mapToLong(Word::endMs).max().orElse(0);
-            // 앞 조각 단어가 다음 조각까지 길게 겹치면 경계가 뒤로 밀려 역전된다. 다음 조각 시작을 넘지 않게 한다(D-111).
-            bounds[i] = (Math.min(prevEnd, start) + start) / 2;
+            bounds[i] = (prevEnd + pieces.get(i).getFirst().startMs()) / 2;
         }
         int lastBin = 0;
         for (Word w : otherWords) {
