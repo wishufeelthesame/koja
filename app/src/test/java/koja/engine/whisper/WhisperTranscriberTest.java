@@ -91,6 +91,21 @@ class WhisperTranscriberTest {
     }
 
     @Test
+    void dropsOnlyTheLineBreaksWhisperServerAddsBetweenPieces() throws Exception {
+        // whisper-server는 조각마다 끝에 줄바꿈을 붙인다. 띄어쓰기는 다음 조각 앞에 따로 있고, 단어 중간에서 끊긴 조각에는 없다.
+        String body = """
+                {"language":"korean","text":" 첫 문장입니다.\\n 둘째는 준비\\n한 문장입니다.\\n","segments":[
+                  {"text":" 첫 문장입니다.","words":[{"word":" 첫","start":0,"end":0.1},{"word":" 문장입니다.","start":0.1,"end":0.3}]},
+                  {"text":" 둘째는 준비","words":[{"word":" 둘째는","start":0.3,"end":0.4},{"word":" 준비","start":0.4,"end":0.5}]},
+                  {"text":"한 문장입니다.","words":[{"word":"한","start":0.5,"end":0.6},{"word":" 문장입니다.","start":0.6,"end":0.8}]}]}
+                """;
+        WhisperJson.Result r = WhisperJson.parse(body, 0, 1000);
+        assertEquals("첫 문장입니다. 둘째는 준비한 문장입니다.", r.text());
+        // 줄바꿈만 빠졌으므로 단어 열을 이은 것과 글자·띄어쓰기가 같다.
+        assertEquals(String.join("", r.words().stream().map(Word::text).toList()).strip(), r.text());
+    }
+
+    @Test
     void spansPastEndAreClipped(@TempDir Path dir) throws Exception {
         Path audio = wav(dir, 1_500);
         List<Integer> lengths = new ArrayList<>();

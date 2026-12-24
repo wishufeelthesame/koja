@@ -299,7 +299,7 @@ final class ReviewView extends SplitPane {
         hideButton.setDisable(!canHide);
         hideButton.setTooltip(!hasSelection || canHide
                 ? null
-                : new Tooltip("다른 행과 STT 구간을 공유하거나 연결된 구간이 없어 숨길 수 없습니다"));
+                : new Tooltip("다른 행과 STT 구간을 공유하거나, 구간의 일부 절만 무시됐거나, 연결된 구간이 없어 숨길 수 없습니다"));
         flagMenu.setDisable(!hasSelection);
         boolean canMerge = hasSelection && idx + 1 < project.rows().size()
                 && RowSplitMerge.canMerge(project.rows().get(idx), project.rows().get(idx + 1), rowsResult);
