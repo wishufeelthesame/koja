@@ -74,7 +74,15 @@ JavaFX 앱
 
 설치파일은 CI가 맥·윈도우에서 만들어 실행 결과의 아티팩트(`koja-macOS`, `koja-Windows`, 14일 보관)로 올린다. 직접 만들려면 `scripts/bundle_ffmpeg.sh`로 LGPL ffmpeg를(맥은 `scripts/bundle_whisper.sh`로 whisper-server, `scripts/bundle_llama.sh`로 llama-server도) 준비한 뒤 `./gradlew jpackage`(현재 OS용, 결과는 `app/build/jpackage/`). 맥 `.dmg`에는 LGPL ffmpeg, whisper.cpp `whisper-server`, llama.cpp `llama-server`(macOS 13.3 이상 Metal), `sherpa-onnx` 네이티브와 각각의 고지 파일이 들어 있다. 윈도우 `.msi`에는 ffmpeg와 sherpa-onnx만 들어 있고, whisper-server·llama-server·NVIDIA CUDA 런타임(CUDA 12.4, 약 1.09GB)은 처음 전사할 때 공식 릴리스에서 받는다.
 
-윈도우 `.msi`는 관리자 권한 없이 사용자별로 설치한다(기본 `%LOCALAPPDATA%\koja-app`). 받은 모델(`models\`)과 엔진(`engines\`)은 설치 폴더 밖 `%LOCALAPPDATA%\koja`에 쌓여 업그레이드해도 남는다. 다른 드라이브에 한 폴더로 모으려면 설치 창에서 `F:\koja\app`처럼 끝 폴더 이름을 `app`으로 고른다. 그러면 받은 파일이 `F:\koja`에 쌓인다. 제어판에서 제거해도 받은 파일은 남으므로 그 폴더를 직접 지운다. 이전 `C:\Program Files\koja` 설치본은 먼저 제거한다. 맥은 `~/Library/Application Support/koja`에 받는다. 환경 변수 `KOJA_DATA_DIR`로 이 폴더를 바꿀 수 있다. 서명하지 않은 설치파일이라 처음 열 때 OS 경고가 뜬다.
+윈도우 `.msi`는 관리자 권한 없이 사용자별로 설치한다(기본 `%LOCALAPPDATA%\koja-app`). 받은 모델(`models\`)과 엔진(`engines\`)은 설치 폴더 밖 `%LOCALAPPDATA%\koja`에 쌓여 업그레이드해도 남는다. 다른 드라이브에 한 폴더로 모으려면 설치 창에서 `F:\koja\app`처럼 끝 폴더 이름을 `app`으로 고른다. 그러면 받은 파일이 `F:\koja`에 쌓인다. 제어판에서 제거해도 받은 파일은 남으므로 그 폴더를 직접 지운다. 이전 `C:\Program Files\koja` 설치본은 먼저 제거한다. 서명하지 않은 설치파일이라 처음 열 때 OS 경고가 뜬다.
+
+맥 `.dmg`는 **macOS 13.3 이상(Apple Silicon)**이 필요하다(번들 `llama-server` 기준, [docs/설계.md](docs/설계.md) 참고). `.dmg`를 열어 `koja.app`을 `응용 프로그램`(`/Applications`)으로 옮겨 설치하고, 받은 모델은 `~/Library/Application Support/koja`에 쌓인다. 윈도우와 맥 모두 환경 변수 `KOJA_DATA_DIR`로 데이터 폴더를 바꿀 수 있다. 맥 설치파일은 Apple Developer ID 서명·공증이 없는 임시 서명이라(Gatekeeper `spctl` 거부) 브라우저 등으로 내려받으면 처음 열 때 실행이 막힌다. 신뢰할 수 있는 출처에서 받은 파일이라면 아래 두 방법 중 하나로 연다.
+
+1. **시스템 설정에서 열기**([Apple 안내](https://support.apple.com/ko-kr/102445)): `koja.app`을 한 번 열어 차단 경고를 띄운 뒤, **시스템 설정 → 개인정보 보호 및 보안**의 보안 항목에서 **그래도 열기**를 눌러 암호나 Touch ID로 승인하고 다시 **열기**를 누른다. 한 번 승인하면 다음부터는 일반 앱처럼 열린다.
+2. **터미널에서 격리 속성 제거**: `응용 프로그램`에 옮긴 뒤 아래 명령을 실행하고 연다(다른 폴더에 두었다면 그 경로로 바꾼다).
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/koja.app
+   ```
 
 가져오기가 끝나면 바로 전사·화자 구분·구조화·번역을 돌린다. 처음 한 번은 로컬 모델 5개(기본 약 6.6GB: whisper large-v3-turbo·Silero VAD·pyannote 분할·CAM++ 약 1.7GB + 구조화·번역 LLM Gemma 4 E4B 약 5.0GB, 설정에서 26B 선택 가능)와 윈도우 엔진(whisper·cuda·llama 약 1.09GB)을 받을지 묻고 데이터 폴더의 `models/`·`engines/`에 받는다. 취소하거나 실패하면 **처리 → 전사·화자 구분·구조화·번역 실행**(Ctrl/Cmd+R)으로 끝난 단계 다음부터 이어 한다. 로컬 LLM 모델과 게임 용어집은 **파일 → 설정…**(Ctrl/Cmd+,)에서 바꾼다. 개발 중 `whisper-server`·`llama-server`는 번들, `KOJA_WHISPER_SERVER`·`KOJA_LLAMA_SERVER`, 받아 둔 `engines/`, `PATH` 순서로 찾는다.
 
