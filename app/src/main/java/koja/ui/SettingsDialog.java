@@ -196,7 +196,9 @@ final class SettingsDialog {
                 new Separator(),
                 actions);
 
-        dialog.setScene(new Scene(root, 470, loaded.hasWarning() ? 520 : 475));
+        // 높이는 내용에 맞춘다. 고정하면 글꼴·경고 문구에 따라 아래 단추가 잘린다.
+        root.setPrefWidth(470);
+        dialog.setScene(new Scene(root));
         dialog.showAndWait();
     }
 

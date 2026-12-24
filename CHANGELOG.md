@@ -55,6 +55,7 @@ PR마다 `Unreleased`에 한 줄씩 추가한다. 릴리스할 때 `Unreleased`�
 - 설치파일에 `llama-server`(`b12655`) 번들·CI·jpackage 연결 및 윈도우 공유 `cuda/` 통합(`scripts/bundle_llama.sh`, `koja.runtime.LlamaServer`, `app/build.gradle.kts`, `.github/workflows/build.yml`): `bundle_llama.sh` 2인자(`OUT`, `CUDA_OUT`) 구조로 윈도우 CUDA 런타임 DLL 중복 제거 및 기존 `cuda/` 재사용, `LlamaServer.processEnvironment`의 윈도우 형제 `cuda/` 대소문자 보존 `PATH` 전치, CI 캐시 분리 및 `.dmg`/`.msi` 안 `llama/llama-server`·고지 검사 추가(D-069). 통합 `.msi` 윈도우 일괄 실기 확인 일정 기록(D-068)
 
 ### 변경
+- PR #39부터 병합 전 리뷰도 Codex가 맡는 결정 기록(D-101)
 - 검수 표에서 번역이 필요한데 `ja`가 빈 행을 일본어 칸 배경색과 플래그 열 `번역 확인`으로 표시(`koja.ui.ReviewCells`, D-094). `project.json`에 플래그를 저장하지 않고 화면에서 계산해 셀을 채우면 사라지고 지우면 다시 생김
 - 2·3차 재리뷰는 직전 리뷰 대상 커밋 이후 수정분만 보고(`review-base/<PR번호>` 브랜치를 `--base`로), 리뷰 중에는 `develop`을 병합하지 않음(D-086)
 - 작업 분배를 Antigravity Gemini 4 Neon에서 Claude Code Sonnet 허브로 옮기고 모델별 역할을 다시 나눔: 기획·규칙 관련 큰 작업은 Opus, 그 외 큰 작업은 Antigravity Orchestrator(Carbon), 중간 구현은 Orchestrator(Neon), 문서는 Neon, 보일러플레이트·의존성 올리기는 Hydrogen(추론 high 이상), 파트너 모델은 비상용. 작업 하나는 워커 하나가 코드·테스트·문서·PR까지. 리뷰는 Antigravity를 빼고 Codex 중심으로(D-085)
@@ -76,6 +77,9 @@ PR마다 `Unreleased`에 한 줄씩 추가한다. 릴리스할 때 `Unreleased`�
 - `--enable-native-access`에 `javafx.media` 추가(영상 재생 시 native access 경고 제거)
 
 ### 수정
+- 검수 화면에서 한국어·일본어 칸을 고치다 다른 행·칸을 누르거나 스크롤하면 입력이 사라지던 문제. Esc로 취소할 때만 버리고, 그 밖에는 편집을 시작한 행에 남긴다(D-100)
+- 검수 화면의 기본 창 너비에서 플래그 열(`번역 확인`)이 보이지 않던 문제. 한국어·일본어 열이 남는 너비를 나눠 쓰고(표가 아주 좁으면 가로 스크롤), 영상 쪽 기본 너비를 38%에서 30%로 줄인다(D-100)
+- 설정 창과 구간이 여럿인 행의 분리 창에서 아래 단추가 잘리던 문제. 창 높이를 내용에 맞춘다(D-100)
 - 7단계 번역에서 로컬 모델이 원문을 그대로 돌려줘 `ja`가 비던 행 줄이기: 행 하나씩 다시 물어도 번역이 불량이면 앞 문맥을 빼고 한 번 더 묻는다. 그래도 불량이면 전처럼 비운다(D-099)
 - 내보내기 창에서 `클라이언트 다시 입력` 뒤 같은 클라이언트를 넣으면 브라우저 로그인 없이 이전 구글 계정으로 내보내던 문제. 다시 입력하면 저장된 로그인도 지우고, 새로 입력한 클라이언트는 항상 브라우저로 로그인한다(D-098)
 - 구글 토큰 응답의 본문이 멈추면 내보내기가 끝없이 기다리던 문제. 본문까지 30초 제한을 건다(D-098)

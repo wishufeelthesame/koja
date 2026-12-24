@@ -81,6 +81,8 @@ final class RowSplitDialog {
                 secondJaField.setText(plan.secondJa() == null ? "" : plan.secondJa());
                 updateTimePreview(timePreview, questionJa, row.startMs(), plan.secondStartMs(),
                         plan.textPreservedFromRow());
+                // 안내 문구가 한 줄 늘 수 있다.
+                segSplitBox.getScene().getWindow().sizeToScene();
             });
             HBox segRow = new HBox(8, new Label("STT 구간 분리 지점"), segSplitBox);
             segRow.setAlignment(Pos.CENTER_LEFT);
@@ -156,7 +158,9 @@ final class RowSplitDialog {
         HBox actions = new HBox(8, spacer, cancelButton, splitButton);
         content.getChildren().add(actions);
 
-        dialog.setScene(new Scene(content, 480, questionJa ? 240 : (row.ja() != null && !row.ja().isBlank() ? 360 : 260)));
+        // 높이는 내용에 맞춘다. 고정하면 구간이 여럿인 행에서 아래 단추가 잘린다.
+        content.setPrefWidth(480);
+        dialog.setScene(new Scene(content));
         dialog.showAndWait();
         return Optional.ofNullable(result[0]);
     }

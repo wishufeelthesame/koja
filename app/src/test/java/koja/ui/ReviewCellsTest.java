@@ -12,6 +12,7 @@ import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.collections.FXCollections;
 import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 import koja.core.Project;
@@ -89,18 +90,21 @@ class ReviewCellsTest {
         assertEquals(List.of(), cleared.rows().getFirst().flags());
     }
 
-    /** ja 칸의 편집을 시작해 typed를 입력하고(null이면 그대로) 확정했을 때 표가 받은 확정 값들. 창은 띄우지 않는다. */
+    /** ja 칸의 편집을 시작해 typed를 입력하고(null이면 그대로) 확정했을 때 넘겨받은 입력들. 창은 띄우지 않는다. */
     private static List<String> commits(String ja, String typed) {
         List<String> commits = new ArrayList<>();
         TableView<Row> table = new TableView<>(FXCollections.observableArrayList(row(RowKind.LINE, "가", ja)));
         table.setEditable(true);
         TableColumn<Row, String> column = new TableColumn<>();
         column.setCellValueFactory(c -> new ReadOnlyStringWrapper(c.getValue().ja() == null ? "" : c.getValue().ja()));
-        column.setOnEditCommit(e -> commits.add(e.getNewValue()));
         table.getColumns().add(column);
-        ReviewCells.EditCell cell = new ReviewCells.EditCell(false, c -> {}, c -> {});
+        ReviewCells.EditCell cell = new ReviewCells.EditCell(false, c -> {}, c -> {}, (row, text) -> commits.add(text));
         cell.updateTableView(table);
         cell.updateTableColumn(column);
+        TableRow<Row> tableRow = new TableRow<>();
+        tableRow.updateTableView(table);
+        tableRow.updateIndex(0);
+        cell.updateTableRow(tableRow);
         cell.updateIndex(0);
 
         cell.startEdit();
