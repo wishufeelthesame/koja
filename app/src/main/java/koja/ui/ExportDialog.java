@@ -73,10 +73,10 @@ final class ExportDialog {
         final TextField title = new TextField();
         final TextField topic = new TextField();
         final TextArea participants = new TextArea();
-        private final Meta original;
-        private final String shownTitle;
-        private final String shownTopic;
-        private final String shownParticipants;
+        private Meta original;
+        private String shownTitle;
+        private String shownTopic;
+        private String shownParticipants;
 
         MetaFields(Meta original) {
             Meta meta = ReviewEdits.normalized(original);
@@ -84,17 +84,24 @@ final class ExportDialog {
             title.setText(meta.title());
             topic.setText(meta.topic());
             participants.setText(String.join("\n", meta.participants()));
-            shownTitle = title.getText();
-            shownTopic = topic.getText();
-            shownParticipants = participants.getText();
+            rememberShown();
         }
 
-        Meta value() {
-            return new Meta(
+        /** 제출할 값. 내보내기가 실패해 다시 제출할 때 앞서 고치기 전 값이 돌아오지 않게, 낸 값을 새 기준으로 삼는다. */
+        Meta submit() {
+            original = new Meta(
                     title.getText().equals(shownTitle) ? original.title() : title.getText(),
                     topic.getText().equals(shownTopic) ? original.topic() : topic.getText(),
                     participants.getText().equals(shownParticipants) ? original.participants()
                             : participants.getText().lines().toList());
+            rememberShown();
+            return original;
+        }
+
+        private void rememberShown() {
+            shownTitle = title.getText();
+            shownTopic = topic.getText();
+            shownParticipants = participants.getText();
         }
     }
 
@@ -210,7 +217,7 @@ final class ExportDialog {
             alert(Alert.AlertType.WARNING, "입력을 확인하세요", new Label(e.getMessage()));
             return;
         }
-        Project target = applyMeta.apply(fields.value());
+        Project target = applyMeta.apply(fields.submit());
         run(target, folderId, client);
     }
 
