@@ -8,6 +8,7 @@ import java.util.function.Function;
 import javafx.application.HostServices;
 import javafx.application.Platform;
 import javafx.concurrent.Task;
+import javafx.event.EventHandler;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -30,6 +31,7 @@ import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
 import javafx.stage.Window;
+import javafx.stage.WindowEvent;
 import koja.core.Project;
 import koja.core.Project.Meta;
 import koja.export.GoogleAuth;
@@ -46,11 +48,15 @@ final class ExportDialog {
     private static final Duration SIGN_IN_TIMEOUT = Duration.ofMinutes(5);
     private static final String SIGNING_IN = "브라우저 로그인 대기";
 
-    /** client는 없으면 null. saved면 환경 변수·시스템 속성이 아니라 앱에서 입력해 저장한 것이다. */
-    private record Account(SecretStore secrets, GoogleAuth.Client client, boolean saved, boolean signedIn) {}
+    /**
+     * client는 없으면 null. saved면 환경 변수·시스템 속성이 아니라 앱에서 입력해 저장한 것이다.
+     * problem은 지우기에 실패했거나 저장된 로그인을 읽지 못했을 때 보일 안내, 없으면 null.
+     * 로그인을 읽지 못해도 로그아웃으로 지울 수 있게 signedIn을 켠다(D-103).
+     */
+    record Account(SecretStore secrets, GoogleAuth.Client client, boolean saved, boolean signedIn, String problem) {}
 
     @FunctionalInterface
-    private interface SecretAction {
+    interface SecretAction {
         void run(SecretStore secrets) throws IOException;
     }
 
@@ -142,7 +148,7 @@ final class ExportDialog {
         signOut.setOnAction(e -> loadAccount(secrets -> new GoogleAuth(account.client(), secrets).signOut()));
         changeClient.setOnAction(e -> {
             if (confirm("클라이언트 다시 입력", "저장된 클라이언트 ID·시크릿과 구글 로그인 정보를 지웁니다. 계속할까요?")) {
-                loadAccount(GoogleAuth.Client::forgetSaved);
+                loadAccount(account == null ? GoogleAuth.Client::forgetUnreadable : GoogleAuth.Client::forgetSaved);
             }
         });
         HBox accountButtons = new HBox(8, signOut, changeClient);
@@ -181,13 +187,7 @@ final class ExportDialog {
         Task<Account> task = new Task<>() {
             @Override
             protected Account call() throws IOException {
-                SecretStore secrets = SecretStore.system();
-                before.run(secrets);
-                Optional<GoogleAuth.Client> fromEnvironment = GoogleAuth.Client.fromEnvironment();
-                GoogleAuth.Client client = fromEnvironment.isPresent() ? fromEnvironment.get()
-                        : GoogleAuth.Client.saved(secrets).orElse(null);
-                return new Account(secrets, client, client != null && fromEnvironment.isEmpty(),
-                        client != null && new GoogleAuth(client, secrets).signedIn());
+                return readAccount(SecretStore.system(), GoogleAuth.Client.fromEnvironment(), before);
             }
         };
         task.setOnSucceeded(e -> {
@@ -197,9 +197,57 @@ final class ExportDialog {
             showNode(changeClient, account.saved());
             accountStatus.setText(account.signedIn() ? "구글 계정에 로그인돼 있습니다." : "내보내면 브라우저에서 구글 로그인을 합니다.");
             export.setDisable(false);
+            if (account.problem() != null) {
+                showAccountError(account.problem());
+            }
         });
-        task.setOnFailed(e -> accountStatus.setText("로그인 정보를 읽을 수 없습니다. 창을 닫고 다시 여세요.\n" + message(task.getException())));
+        task.setOnFailed(e -> {
+            account = null;
+            showNode(changeClient, true);
+            showAccountError("로그인 정보를 읽을 수 없습니다. 창을 닫고 다시 여세요. 계속 안 되면 클라이언트를 다시 입력하세요.\n"
+                    + message(task.getException()));
+        });
         start(task, "koja-export-account");
+    }
+
+    /** before가 실패해도 지금 상태를 읽는다. 그래야 쓰고 있는 클라이언트에 맞는 단추만 남아 다시 시도할 수 있다. */
+    static Account readAccount(SecretStore secrets, Optional<GoogleAuth.Client> fromEnvironment, SecretAction before)
+            throws IOException {
+        String problem = null;
+        try {
+            before.run(secrets);
+        } catch (IOException e) {
+            problem = "저장된 정보를 지우지 못했습니다. 잠시 뒤 다시 시도하세요.\n" + message(e);
+        }
+        GoogleAuth.Client client;
+        try {
+            client = fromEnvironment.isPresent() ? fromEnvironment.get() : GoogleAuth.Client.saved(secrets).orElse(null);
+        } catch (IOException e) {
+            throw problem == null ? e : new IOException(problem + "\n" + message(e), e);
+        }
+        boolean signedIn = false;
+        if (client != null) {
+            try {
+                signedIn = new GoogleAuth(client, secrets).signedIn();
+            } catch (IOException e) {
+                signedIn = true;
+                if (problem == null) {
+                    problem = "저장된 로그인을 읽을 수 없습니다. 창을 닫고 다시 여세요. 계속 안 되면 로그아웃한 뒤 내보내세요.\n" + message(e);
+                }
+            }
+        }
+        return new Account(secrets, client, client != null && fromEnvironment.isEmpty(), signedIn, problem);
+    }
+
+    private void showAccountError(String text) {
+        accountStatus.setText(text);
+        // 보관소 오류 문구는 몇 줄이 될 수 있다. 아래 단추가 잘리지 않게 모자란 만큼 창을 키운다.
+        Region root = (Region) dialog.getScene().getRoot();
+        root.applyCss();
+        double lacking = root.prefHeight(root.getWidth()) - root.getHeight();
+        if (lacking > 0) {
+            dialog.setHeight(dialog.getHeight() + lacking);
+        }
     }
 
     private void submit() {
@@ -273,23 +321,25 @@ final class ExportDialog {
         worker.setDaemon(true);
         // 작업 스레드가 만든 시트를 지우고 끝나야 창이 닫힌다.
         Runnable stop = () -> {
+            // 이미 다 썼으면 곧 결과 창이 뜬다. 시트가 남는데 취소하고 정리하는 것처럼 보이지 않게 한다.
+            if (token.isCancelled() || !token.cancel()) {
+                return;
+            }
             cancel.setDisable(true);
             step.textProperty().unbind();
             step.setText("취소하는 중 (만든 시트를 정리하고 있습니다)");
-            token.cancel();
             worker.interrupt();
         };
         cancel.setOnAction(e -> stop.run());
-        progress.setOnCloseRequest(e -> {
-            e.consume();
-            stop.run();
-        });
+        Runnable allowClose = holdOpen(stop, dialog.getOwner(), dialog, progress);
         task.setOnSucceeded(e -> {
+            allowClose.run();
             progress.close();
             dialog.close();
             showResult(task.getValue());
         });
         task.setOnFailed(e -> {
+            allowClose.run();
             progress.close();
             Throwable t = task.getException();
             if (t instanceof CancellationException || t instanceof InterruptedException) {
@@ -308,6 +358,25 @@ final class ExportDialog {
 
         progress.show();
         worker.start();
+    }
+
+    /**
+     * 창들이 닫히지 않게 하고 닫으려 하면 대신 onClose를 부른다. 돌려준 것을 부르면 풀린다.
+     * 맥의 Cmd+Q는 모든 창에 닫기를 요청한다. 진행 창만 막으면 부모 창이 닫히며 앱이 끝나 만든 시트가 남는다(D-103).
+     */
+    static Runnable holdOpen(Runnable onClose, Window... windows) {
+        EventHandler<WindowEvent> hold = e -> {
+            e.consume();
+            onClose.run();
+        };
+        for (Window window : windows) {
+            window.addEventFilter(WindowEvent.WINDOW_CLOSE_REQUEST, hold);
+        }
+        return () -> {
+            for (Window window : windows) {
+                window.removeEventFilter(WindowEvent.WINDOW_CLOSE_REQUEST, hold);
+            }
+        };
     }
 
     private void showResult(SheetsExporter.Result result) {
