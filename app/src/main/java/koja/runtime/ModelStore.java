@@ -109,10 +109,15 @@ public final class ModelStore implements AutoCloseable {
         private final AtomicBoolean cancelled = new AtomicBoolean();
         private final Object lock = new Object();
         private Runnable activeAbort;
+        private boolean finished;
 
-        public void cancel() {
+        /** 이미 {@link #finish}로 끝났으면 아무것도 하지 않고 false를 돌려준다. */
+        public boolean cancel() {
             Runnable abort;
             synchronized (lock) {
+                if (finished) {
+                    return false;
+                }
                 cancelled.set(true);
                 abort = activeAbort;
                 activeAbort = null;
@@ -123,6 +128,15 @@ public final class ModelStore implements AutoCloseable {
                 } catch (RuntimeException ignored) {
                     // 취소 정리 중 예외로 호출 스레드를 깨뜨리지 않는다.
                 }
+            }
+            return true;
+        }
+
+        /** 작업이 끝났다고 확정한다. 취소가 먼저였으면 false. 부르지 않으면 언제든 취소할 수 있다. */
+        public boolean finish() {
+            synchronized (lock) {
+                finished = !cancelled.get();
+                return finished;
             }
         }
 

@@ -149,6 +149,29 @@ class EngineStoreTest {
         }
     }
 
+    /** 새 엔진을 놓지 못하면 이전 엔진이 남아야 한다. 여기서는 임시 폴더가 없어서 이름 바꾸기가 실패한다. */
+    @Test
+    void failedSwapKeepsPreviousEngine(@TempDir Path temp) throws Exception {
+        Path target = temp.resolve("tool");
+        Path old = temp.resolve(".old-tool");
+        // 두 번째는 지난번에 되돌리기까지 막혀 백업만 남은 경우다.
+        for (Path previous : List.of(target, old)) {
+            Files.writeString(Files.createDirectories(previous).resolve(EngineStore.MARKER), "previous");
+            assertThrows(IOException.class, () -> EngineStore.swap(temp.resolve(".staging-tool"), target, old));
+            assertEquals("previous", Files.readString(target.resolve(EngineStore.MARKER)));
+            assertFalse(Files.exists(old));
+            Files.delete(target.resolve(EngineStore.MARKER));
+            Files.delete(target);
+        }
+
+        Files.writeString(Files.createDirectories(old).resolve(EngineStore.MARKER), "previous");
+        Path stage = Files.createDirectories(temp.resolve(".staging-tool"));
+        Files.writeString(stage.resolve(EngineStore.MARKER), "new");
+        EngineStore.swap(stage, target, old);
+        assertEquals("new", Files.readString(target.resolve(EngineStore.MARKER)));
+        assertFalse(Files.exists(old));
+    }
+
     @Test
     void interruptCancelsUnpacking(@TempDir Path temp) throws Exception {
         Engine tool = engine("tool", zip(Map.of("Release/tool.exe", "exe")), List.of("Release/tool.exe"), "v1\n");

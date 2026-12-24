@@ -48,20 +48,24 @@ public final class WhisperServer {
         try {
             String exe = fallback(env);
             if (Path.of(exe).getParent() != null) {
-                found = Files.isRegularFile(Path.of(exe))
+                found = canRun(Path.of(exe), osName)
                         || (AppPaths.isWindows(osName) && Files.isRegularFile(Path.of(exe + ".exe")));
             } else {
                 // 윈도우는 이름만 주면 PATH 밖(시스템 폴더 등)도 찾으므로 여기서 없다고 하지 않는다.
                 found = AppPaths.isWindows(osName) || path == null
-                        || Stream.of(path.split(File.pathSeparator)).anyMatch(dir -> Files.isExecutable(Path.of(dir, exe)));
+                        || Stream.of(path.split(File.pathSeparator)).anyMatch(dir -> canRun(Path.of(dir, exe), osName));
             }
         } catch (InvalidPathException e) {
             found = false; // 윈도우에서 경로를 따옴표로 감싼 경우 등
         }
         if (!found) {
-            throw new IOException("음성 인식 엔진(whisper-server) 실행 파일을 찾을 수 없습니다: " + (env == null ? "whisper-server" : env)
+            throw new IOException("음성 인식 엔진(whisper-server) 실행 파일이 없거나 실행 권한이 없습니다: " + (env == null ? "whisper-server" : env)
                     + "\n환경 변수 " + ENV_EXECUTABLE + "에 실행 파일 경로를 지정하거나 PATH에 넣고 앱을 다시 켜세요.");
         }
+    }
+
+    private static boolean canRun(Path exe, String osName) {
+        return Files.isRegularFile(exe) && (AppPaths.isWindows(osName) || Files.isExecutable(exe));
     }
 
     /** 설치판에 들어 있거나 받아 둔 실행 파일. 옆에 cuda/가 있을 수 있다. */

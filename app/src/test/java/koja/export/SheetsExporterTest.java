@@ -295,6 +295,15 @@ class SheetsExporterTest {
         assertEquals(List.of(), names());
     }
 
+    /** 완료가 먼저 확정되면 늦은 취소는 먹지 않는다. 시트가 남는데 취소·정리 중이라고 보이면 안 된다. */
+    @Test
+    void cancelAfterFinishIsIgnored() throws Exception {
+        export(null);
+        assertFalse(cancel.cancel());
+        assertFalse(cancel.isCancelled());
+        assertEquals(List.of(CREATE, READ, WRITE), names());
+    }
+
     /** 처리 창처럼 cancel을 켠 뒤 작업 스레드를 interrupt하고, 작업이 던진 예외를 돌려준다. */
     private Throwable cancelDuring(String call, boolean mustWait) throws Exception {
         hold = call;

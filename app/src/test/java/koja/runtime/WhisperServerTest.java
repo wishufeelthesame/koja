@@ -63,7 +63,13 @@ class WhisperServerTest {
 
         Files.createFile(bin.resolve("whisper-server.exe"));
         WhisperServer.requireExecutable(exe, "Windows 11", path);
-        assertTrue(Files.createFile(Path.of(exe)).toFile().setExecutable(true));
+        Files.createFile(Path.of(exe));
+        if (!AppPaths.isWindows()) { // 윈도우에는 실행 권한 비트가 없다.
+            for (String notExecutable : List.of("whisper-server", exe)) {
+                assertThrows(IOException.class, () -> WhisperServer.requireExecutable(notExecutable, "Mac OS X", path));
+            }
+        }
+        assertTrue(Path.of(exe).toFile().setExecutable(true));
         WhisperServer.requireExecutable("whisper-server", "Mac OS X", path);
         WhisperServer.requireExecutable(exe, "Mac OS X", path);
     }

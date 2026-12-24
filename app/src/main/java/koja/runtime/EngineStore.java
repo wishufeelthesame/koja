@@ -340,11 +340,29 @@ public final class EngineStore implements AutoCloseable {
         Files.writeString(stage.resolve(MARKER), engine.dir() + "\n", StandardCharsets.UTF_8);
         checkOurs(target);
         checkCancelled(token);
-        deleteTree(old);
+        swap(stage, target, old);
+    }
+
+    /** 새 엔진을 놓지 못하면 이전 엔진을 되돌린다. 되돌리기도 막히면 백업({@code .old-})을 남겨 다음 설치에 맡긴다. */
+    static void swap(Path stage, Path target, Path old) throws IOException {
+        // target이 없으면 old가 하나 남은 이전 엔진일 수 있다. 새 엔진을 놓은 뒤에만 지운다.
         if (Files.exists(target)) {
+            deleteTree(old);
             FileMoves.replace(target, old, LOCK_PATIENCE);
         }
-        FileMoves.replace(stage, target, LOCK_PATIENCE);
+        try {
+            FileMoves.replace(stage, target, LOCK_PATIENCE);
+        } catch (IOException e) {
+            // 지우다 만 백업에는 MARKER가 없을 수 있다. 되돌리면 checkOurs가 다음 설치를 막는다.
+            if (Files.isRegularFile(old.resolve(MARKER))) {
+                try {
+                    FileMoves.replace(old, target, LOCK_PATIENCE);
+                } catch (IOException kept) {
+                    e.addSuppressed(kept);
+                }
+            }
+            throw e;
+        }
         deleteQuietly(old);
     }
 

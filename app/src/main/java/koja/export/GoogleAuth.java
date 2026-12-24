@@ -85,16 +85,18 @@ public final class GoogleAuth {
         }
 
         /**
-         * 보관소 값이 깨져 {@link #saved}가 계속 실패할 때 읽지 않고 지운다(D-103). 토큰은 ID로 찾으므로 ID를 못 읽으면 남지만,
-         * 새로 입력한 클라이언트는 남은 토큰을 쓰지 않는다(D-098).
+         * 보관소 값이 깨져 {@link #saved}가 계속 실패할 때 지운다(D-103). 토큰은 ID로 찾으므로 ID를 못 읽으면 남지만,
+         * 새로 입력한 클라이언트는 남은 토큰을 쓰지 않는다(D-098). ID를 읽었으면 토큰을 못 지웠을 때 ID도 남기고 실패한다.
          */
         public static void forgetUnreadable(SecretStore secrets) throws IOException {
             try {
-                forgetSaved(secrets);
+                secrets.get(CLIENT_ID_KEY);
             } catch (IOException e) {
                 secrets.delete(CLIENT_ID_KEY);
                 secrets.delete(CLIENT_SECRET_KEY);
+                return;
             }
+            forgetSaved(secrets);
         }
 
         private void save(SecretStore secrets) throws IOException {

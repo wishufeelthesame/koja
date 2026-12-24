@@ -38,6 +38,8 @@ class GoogleAuthTest {
         final Map<String, String> map = new HashMap<>();
         /** 있는데 읽지 못하는 값(윈도우에서 풀 수 없게 된 DPAPI 파일 등). */
         final Set<String> unreadable = new HashSet<>();
+        /** 지우지 못하는 값(다른 프로그램이 잡고 있는 파일 등). */
+        final Set<String> undeletable = new HashSet<>();
 
         @Override
         public Optional<String> get(String name) throws IOException {
@@ -53,7 +55,10 @@ class GoogleAuthTest {
         }
 
         @Override
-        public void delete(String name) {
+        public void delete(String name) throws IOException {
+            if (undeletable.contains(name)) {
+                throw new IOException("지울 수 없음");
+            }
             map.remove(name);
             unreadable.remove(name);
         }
@@ -233,6 +238,22 @@ class GoogleAuthTest {
             // ID를 읽었으면 그 로그인도 지운다. 못 읽었으면 어느 토큰인지 몰라 남는다.
             assertEquals(broken.equals(GoogleAuth.CLIENT_ID_KEY), store.map.containsKey(refresh));
         }
+    }
+
+    /** 읽기가 잠깐 실패했다가 돌아온 뒤 토큰만 잠겨 있으면, 토큰을 찾을 ID를 남기고 실패를 알려야 한다. */
+    @Test
+    void resetKeepsClientWhenTokenCannotBeDeleted() throws Exception {
+        String refresh = GoogleAuth.refreshKey("cid");
+        Map<String, String> saved =
+                Map.of(GoogleAuth.CLIENT_ID_KEY, "cid", GoogleAuth.CLIENT_SECRET_KEY, "csecret", refresh, "rt");
+        store.map.putAll(saved);
+        store.undeletable.add(refresh);
+        assertThrows(IOException.class, () -> GoogleAuth.Client.forgetUnreadable(store));
+        assertEquals(saved, store.map);
+
+        store.undeletable.clear();
+        GoogleAuth.Client.forgetUnreadable(store);
+        assertEquals(Map.of(), store.map);
     }
 
     @Test

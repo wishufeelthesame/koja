@@ -50,12 +50,13 @@ final class ExportDialog {
 
     /**
      * client는 없으면 null. saved면 환경 변수·시스템 속성이 아니라 앱에서 입력해 저장한 것이다.
-     * loginError는 저장된 로그인을 읽지 못한 이유, 읽었으면 null. 이때도 로그아웃으로 지울 수 있게 signedIn을 켠다(D-103).
+     * problem은 지우기에 실패했거나 저장된 로그인을 읽지 못했을 때 보일 안내, 없으면 null.
+     * 로그인을 읽지 못해도 로그아웃으로 지울 수 있게 signedIn을 켠다(D-103).
      */
-    private record Account(SecretStore secrets, GoogleAuth.Client client, boolean saved, boolean signedIn, String loginError) {}
+    record Account(SecretStore secrets, GoogleAuth.Client client, boolean saved, boolean signedIn, String problem) {}
 
     @FunctionalInterface
-    private interface SecretAction {
+    interface SecretAction {
         void run(SecretStore secrets) throws IOException;
     }
 
@@ -186,22 +187,7 @@ final class ExportDialog {
         Task<Account> task = new Task<>() {
             @Override
             protected Account call() throws IOException {
-                SecretStore secrets = SecretStore.system();
-                before.run(secrets);
-                Optional<GoogleAuth.Client> fromEnvironment = GoogleAuth.Client.fromEnvironment();
-                GoogleAuth.Client client = fromEnvironment.isPresent() ? fromEnvironment.get()
-                        : GoogleAuth.Client.saved(secrets).orElse(null);
-                boolean signedIn = false;
-                String loginError = null;
-                if (client != null) {
-                    try {
-                        signedIn = new GoogleAuth(client, secrets).signedIn();
-                    } catch (IOException e) {
-                        signedIn = true;
-                        loginError = message(e);
-                    }
-                }
-                return new Account(secrets, client, client != null && fromEnvironment.isEmpty(), signedIn, loginError);
+                return readAccount(SecretStore.system(), GoogleAuth.Client.fromEnvironment(), before);
             }
         };
         task.setOnSucceeded(e -> {
@@ -211,21 +197,50 @@ final class ExportDialog {
             showNode(changeClient, account.saved());
             accountStatus.setText(account.signedIn() ? "구글 계정에 로그인돼 있습니다." : "내보내면 브라우저에서 구글 로그인을 합니다.");
             export.setDisable(false);
-            if (account.loginError() != null) {
-                showAccountError("저장된 로그인을 읽을 수 없습니다. 창을 닫고 다시 여세요. 계속 안 되면 로그아웃한 뒤 내보내세요.", account.loginError());
+            if (account.problem() != null) {
+                showAccountError(account.problem());
             }
         });
         task.setOnFailed(e -> {
             account = null;
             showNode(changeClient, true);
-            showAccountError("로그인 정보를 읽을 수 없습니다. 창을 닫고 다시 여세요. 계속 안 되면 클라이언트를 다시 입력하세요.",
-                    message(task.getException()));
+            showAccountError("로그인 정보를 읽을 수 없습니다. 창을 닫고 다시 여세요. 계속 안 되면 클라이언트를 다시 입력하세요.\n"
+                    + message(task.getException()));
         });
         start(task, "koja-export-account");
     }
 
-    private void showAccountError(String guide, String detail) {
-        accountStatus.setText(guide + "\n" + detail);
+    /** before가 실패해도 지금 상태를 읽는다. 그래야 쓰고 있는 클라이언트에 맞는 단추만 남아 다시 시도할 수 있다. */
+    static Account readAccount(SecretStore secrets, Optional<GoogleAuth.Client> fromEnvironment, SecretAction before)
+            throws IOException {
+        String problem = null;
+        try {
+            before.run(secrets);
+        } catch (IOException e) {
+            problem = "저장된 정보를 지우지 못했습니다. 잠시 뒤 다시 시도하세요.\n" + message(e);
+        }
+        GoogleAuth.Client client;
+        try {
+            client = fromEnvironment.isPresent() ? fromEnvironment.get() : GoogleAuth.Client.saved(secrets).orElse(null);
+        } catch (IOException e) {
+            throw problem == null ? e : new IOException(problem + "\n" + message(e), e);
+        }
+        boolean signedIn = false;
+        if (client != null) {
+            try {
+                signedIn = new GoogleAuth(client, secrets).signedIn();
+            } catch (IOException e) {
+                signedIn = true;
+                if (problem == null) {
+                    problem = "저장된 로그인을 읽을 수 없습니다. 창을 닫고 다시 여세요. 계속 안 되면 로그아웃한 뒤 내보내세요.\n" + message(e);
+                }
+            }
+        }
+        return new Account(secrets, client, client != null && fromEnvironment.isEmpty(), signedIn, problem);
+    }
+
+    private void showAccountError(String text) {
+        accountStatus.setText(text);
         // 보관소 오류 문구는 몇 줄이 될 수 있다. 아래 단추가 잘리지 않게 모자란 만큼 창을 키운다.
         Region root = (Region) dialog.getScene().getRoot();
         root.applyCss();
@@ -306,13 +321,13 @@ final class ExportDialog {
         worker.setDaemon(true);
         // 작업 스레드가 만든 시트를 지우고 끝나야 창이 닫힌다.
         Runnable stop = () -> {
-            if (token.isCancelled()) {
+            // 이미 다 썼으면 곧 결과 창이 뜬다. 시트가 남는데 취소하고 정리하는 것처럼 보이지 않게 한다.
+            if (token.isCancelled() || !token.cancel()) {
                 return;
             }
             cancel.setDisable(true);
             step.textProperty().unbind();
             step.setText("취소하는 중 (만든 시트를 정리하고 있습니다)");
-            token.cancel();
             worker.interrupt();
         };
         cancel.setOnAction(e -> stop.run());
