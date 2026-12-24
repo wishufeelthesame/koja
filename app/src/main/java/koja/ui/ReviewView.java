@@ -35,6 +35,7 @@ import javafx.scene.control.TableView;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.util.StringConverter;
 import koja.core.Project;
@@ -61,6 +62,11 @@ final class ReviewView extends SplitPane {
     private final Button splitButton = new Button("분리…");
     private final Button mergeButton = new Button("아래와 병합");
     private final Button hideButton = new Button("숨기기");
+    // 비활성 단추는 마우스를 받지 않아 안내문이 뜨지 않는다. 안내문은 감싼 칸에 단다.
+    private final StackPane mergeBox = new StackPane(mergeButton);
+    private final StackPane hideBox = new StackPane(hideButton);
+    private final Tooltip mergeTip = new Tooltip();
+    private final Tooltip hideTip = new Tooltip();
     private final MenuButton flagMenu = new MenuButton("플래그");
     private final MenuItem toggleSpeakerFlagItem = new MenuItem("화자 확인 토글");
     private final MenuItem toggleTextFlagItem = new MenuItem("내용 확인 토글");
@@ -136,7 +142,7 @@ final class ReviewView extends SplitPane {
                 new Separator(Orientation.VERTICAL),
                 speakersButton,
                 new Separator(Orientation.VERTICAL),
-                splitButton, mergeButton, hideButton, flagMenu);
+                splitButton, mergeBox, hideBox, flagMenu);
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.setPadding(new Insets(6, 8, 4, 8));
         return bar;
@@ -176,7 +182,9 @@ final class ReviewView extends SplitPane {
                     player.seek(row.getItem().startMs());
                 }
             });
-            row.setContextMenu(buildRowContextMenu(row));
+            // 빈 줄에서 메뉴가 뜨면 누른 곳이 아니라 이미 선택된 행이 바뀐다.
+            row.contextMenuProperty().bind(Bindings.when(row.emptyProperty())
+                    .then((ContextMenu) null).otherwise(buildRowContextMenu(row)));
             return row;
         });
     }
@@ -310,23 +318,29 @@ final class ReviewView extends SplitPane {
         int idx = selectedRowIndex();
         boolean hasSelection = project != null && idx >= 0 && idx < project.rows().size();
         splitButton.setDisable(!hasSelection);
-        boolean canHide = hasSelection && ReviewEdits.canHideRow(project, idx, rowsResult);
-        hideButton.setDisable(!canHide);
-        hideButton.setTooltip(!hasSelection || canHide
-                ? null
-                : new Tooltip("다른 행과 STT 구간을 공유하거나, 구간의 일부 절만 무시됐거나, 연결된 구간이 없어 숨길 수 없습니다"));
+        String hideBlocked = hasSelection ? ReviewEdits.hideBlockedReason(project, idx, rowsResult) : null;
+        hideButton.setDisable(!hasSelection || hideBlocked != null);
+        explain(hideBox, hideTip, hideBlocked);
         flagMenu.setDisable(!hasSelection);
-        boolean canMerge = hasSelection && idx + 1 < project.rows().size()
-                && RowSplitMerge.canMerge(project.rows().get(idx), project.rows().get(idx + 1), rowsResult);
-        mergeButton.setDisable(!canMerge);
-        mergeButton.setTooltip(hasSelection && idx + 1 < project.rows().size()
-                && RowSplitMerge.isOutOfSttOrder(project.rows().get(idx), project.rows().get(idx + 1), rowsResult)
-                ? new Tooltip(RowSplitMerge.OUT_OF_ORDER_MERGE)
-                : null);
+        boolean hasNext = hasSelection && idx + 1 < project.rows().size();
+        String mergeBlocked = hasNext
+                ? RowSplitMerge.mergeBlockedReason(project.rows().get(idx), project.rows().get(idx + 1), rowsResult) : null;
+        mergeButton.setDisable(!hasNext || mergeBlocked != null);
+        explain(mergeBox, mergeTip, mergeBlocked);
         if (hasSelection) {
             Row selected = project.rows().get(idx);
             toggleSpeakerFlagItem.setDisable(selected.kind() == RowKind.QUESTION_JA);
             clearFlagsItem.setDisable(selected.flags().isEmpty());
+        }
+    }
+
+    private static void explain(Node box, Tooltip tip, String reason) {
+        Tooltip.uninstall(box, tip);
+        if (reason != null) {
+            tip.setText(reason);
+            tip.setWrapText(true);
+            tip.setMaxWidth(360);
+            Tooltip.install(box, tip);
         }
     }
 
@@ -392,7 +406,15 @@ final class ReviewView extends SplitPane {
             return;
         }
         commitActiveEdit();
-        applyEdit(ReviewEdits.restoreHiddenItem(project, item, rowsResult), selectedRowIndex());
+        List<Row> before = project.rows();
+        Project next = ReviewEdits.restoreHiddenItem(project, item, rowsResult);
+        // 되살린 행을 골라 어디로 갔는지 보이고 바로 다시 숨길 수 있게 한다. 원래 번호를 두면 한 칸 밀려 다른 행이 선택된다.
+        int restored = 0;
+        while (restored < before.size() && next.rows().get(restored) == before.get(restored)) {
+            restored++;
+        }
+        applyEdit(next, restored);
+        table.scrollTo(restored);
     }
 
     private void toggleSelectedFlag(Flag flag) {

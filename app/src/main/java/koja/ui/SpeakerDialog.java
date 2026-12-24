@@ -3,6 +3,7 @@ package koja.ui;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleStringProperty;
@@ -11,6 +12,7 @@ import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
@@ -57,6 +59,20 @@ final class SpeakerDialog {
     }
 
     static Optional<Project> show(Window owner, Project project) {
+        Stage dialog = new Stage();
+        dialog.initOwner(owner);
+        dialog.initModality(Modality.WINDOW_MODAL);
+        dialog.setTitle("화자 편집");
+        Project[] result = new Project[1];
+        dialog.setScene(new Scene(content(project, updated -> {
+            result[0] = updated;
+            dialog.close();
+        }, dialog::close), 490, 420));
+        dialog.showAndWait();
+        return Optional.ofNullable(result[0]);
+    }
+
+    static Parent content(Project project, Consumer<Project> onApply, Runnable onCancel) {
         Map<String, Integer> counts = new HashMap<>();
         for (Row row : project.rows()) {
             if (row.speakerId() != null) {
@@ -150,7 +166,7 @@ final class SpeakerDialog {
         CheckBox newConfirmed = new CheckBox("확정");
         newConfirmed.setSelected(true);
         Button addButton = new Button("화자 추가");
-        addButton.setOnAction(e -> {
+        Runnable addTyped = () -> {
             String trimmed = newNameField.getText() == null ? "" : newNameField.getText().trim();
             if (trimmed.isEmpty()) {
                 return;
@@ -164,7 +180,10 @@ final class SpeakerDialog {
             entries.add(created);
             newNameField.clear();
             refreshSummary.run();
-        });
+        };
+        addButton.setOnAction(e -> addTyped.run());
+        // 처리하지 않은 Enter는 기본 단추(적용)를 눌러, 치던 이름을 버리고 창을 닫는다.
+        newNameField.setOnAction(e -> addTyped.run());
         HBox addBar = new HBox(8, newNameField, newConfirmed, addButton);
         addBar.setAlignment(Pos.CENTER_LEFT);
 
@@ -172,22 +191,17 @@ final class SpeakerDialog {
         note.setWrapText(true);
         note.setStyle("-fx-text-fill: #555555; -fx-font-size: 11px;");
 
-        Stage dialog = new Stage();
-        dialog.initOwner(owner);
-        dialog.initModality(Modality.WINDOW_MODAL);
-        dialog.setTitle("화자 편집");
-
-        Project[] result = new Project[1];
         Button applyButton = new Button("적용");
         applyButton.setDefaultButton(true);
         Button cancelButton = new Button("취소");
         cancelButton.setCancelButton(true);
 
         applyButton.setOnAction(e -> {
+            addTyped.run();
             for (SpeakerEntry entry : entries) {
                 if (entry.name.get() == null || entry.name.get().trim().isEmpty()) {
                     Alert alert = new Alert(Alert.AlertType.WARNING, entry.id + "의 화자 이름이 비어 있습니다.");
-                    alert.initOwner(dialog);
+                    alert.initOwner(table.getScene().getWindow());
                     alert.setHeaderText("화자 이름을 입력하세요");
                     alert.showAndWait();
                     return;
@@ -201,10 +215,9 @@ final class SpeakerDialog {
                     updated = ReviewEdits.updateSpeaker(updated, entry.id, entry.name.get(), entry.confirmed.get());
                 }
             }
-            result[0] = updated;
-            dialog.close();
+            onApply.accept(updated);
         });
-        cancelButton.setOnAction(e -> dialog.close());
+        cancelButton.setOnAction(e -> onCancel.run());
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
@@ -213,10 +226,7 @@ final class SpeakerDialog {
         VBox root = new VBox(10, summary, table, new Separator(), addBar, note, actions);
         root.setPadding(new Insets(14));
         VBox.setVgrow(table, Priority.ALWAYS);
-
-        dialog.setScene(new Scene(root, 490, 420));
-        dialog.showAndWait();
-        return Optional.ofNullable(result[0]);
+        return root;
     }
 
     private static boolean containsId(ObservableList<SpeakerEntry> entries, String id) {

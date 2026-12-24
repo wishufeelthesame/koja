@@ -22,6 +22,8 @@ final class VideoPlayerPane extends BorderPane {
     private final Label videoMessage = new Label("파일 > 열기로 project.json을 여세요");
     private final Label timeLabel = new Label(Timecode.format(0L));
     private final Button playButton = new Button("재생");
+    private boolean ended;
+    private Long seekWhenReady;
 
     VideoPlayerPane() {
         StackPane screen = new StackPane(mediaView, videoMessage);
@@ -58,13 +60,17 @@ final class VideoPlayerPane extends BorderPane {
             return;
         }
         videoMessage.setText("");
-        player.setOnReady(() -> playButton.setDisable(false));
+        player.setOnReady(() -> {
+            playButton.setDisable(false);
+            seek(seekWhenReady);
+        });
         player.setOnError(() -> videoMessage.setText("영상 오류: " + player.getError().getMessage()));
         player.setOnPlaying(() -> playButton.setText("일시정지"));
         player.setOnPaused(() -> playButton.setText("재생"));
         player.setOnEndOfMedia(() -> {
             player.pause();
             playButton.setText("재생");
+            ended = true;
         });
         player.currentTimeProperty().addListener((obs, old, now) ->
                 timeLabel.setText(Timecode.format((long) now.toMillis())));
@@ -74,6 +80,9 @@ final class VideoPlayerPane extends BorderPane {
     void seek(Long ms) {
         MediaPlayer player = mediaView.getMediaPlayer();
         if (player != null && ms != null) {
+            ended = false;
+            // 준비되기 전의 이동은 무시되므로 준비된 뒤에 한다.
+            seekWhenReady = player.getStatus() == MediaPlayer.Status.UNKNOWN ? ms : null;
             player.seek(Duration.millis(ms));
             // 첫 재생 전에는 seek가 currentTime을 갱신하지 않는다.
             timeLabel.setText(Timecode.format(ms));
@@ -86,6 +95,9 @@ final class VideoPlayerPane extends BorderPane {
             old.dispose();
             mediaView.setMediaPlayer(null);
         }
+        ended = false;
+        seekWhenReady = null;
+        playButton.setText("재생");
         playButton.setDisable(true);
     }
 
@@ -97,6 +109,10 @@ final class VideoPlayerPane extends BorderPane {
         if (player.getStatus() == MediaPlayer.Status.PLAYING) {
             player.pause();
         } else {
+            // 끝에서 그대로 재생하면 끝에 멈춘 채 재생 중 상태가 되고, 그 뒤로는 행을 눌러도 이동하지 않는다.
+            if (ended) {
+                seek(0L);
+            }
             player.play();
         }
     }

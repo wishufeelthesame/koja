@@ -2,11 +2,11 @@ package koja.ui;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import koja.core.Project;
 import koja.core.Project.Flag;
 import koja.core.Project.Row;
@@ -15,6 +15,7 @@ import koja.core.Project.SttSegment;
 import koja.core.Project.Word;
 import koja.core.StageStore.RowsResult;
 import koja.core.StageStore.Unit;
+import koja.core.TranslationValidator;
 
 /**
  * 검수 행 분리·인접 행 병합의 순수 편집 연산(JavaFX 비의존).
@@ -92,12 +93,8 @@ final class RowSplitMerge {
             String[] parts = splitTextNear(row.ja(), ratio);
             return new SplitPlan(segSplitIndex, null, null, parts[0], parts[1], null, true);
         }
-        String leftKo = !unitLeft.isEmpty() || !unitRight.isEmpty()
-                ? ReviewEdits.joinUnitKo(unitLeft)
-                : ReviewEdits.joinSegmentKo(firstSegs);
-        String rightKo = !unitLeft.isEmpty() || !unitRight.isEmpty()
-                ? ReviewEdits.joinUnitKo(unitRight)
-                : ReviewEdits.joinSegmentKo(secondSegs);
+        String leftKo = rowKo(project, row, firstSegs, unitLeft, unitRight, rowsResult);
+        String rightKo = rowKo(project, row, secondSegs, unitRight, unitLeft, rowsResult);
         String fullKo = joinOptionalText(leftKo, rightKo);
         boolean exactMatch = !ReviewEdits.isBlank(fullKo) && compactEquals(fullKo, row.ko());
         String firstKo;
@@ -165,13 +162,16 @@ final class RowSplitMerge {
         if (questionJa && ReviewEdits.isBlank(ja1) && ReviewEdits.isBlank(ja2)) {
             throw new IllegalArgumentException("분리할 일본어 질문 내용이 비어 있습니다");
         }
-        // 분리된 두 행 모두 원래 rows.json의 단일 UnitRow ID와 구분되는 파생 ID(_1, _2)를 부여한다.
-        String firstId = ReviewEdits.nextRowId(project.rows(), row.id() + "_1");
+        // 두 행이 구간을 나눠 가지면 각자의 절을 ID에 남기고, 한 구간을 함께 쓰면 `_1`·`_2`를 붙인다(D-105).
+        RowOrigins origins = new RowOrigins(rowsResult);
+        String firstOrigin = row.segIds().size() >= 2 ? origins.idWithin(row, firstSegIds) : null;
+        String secondOrigin = row.segIds().size() >= 2 ? origins.idWithin(row, secondSegIds) : null;
+        String firstId = ReviewEdits.nextRowId(project.rows(), firstOrigin != null ? firstOrigin : RowOrigins.splitId(row.id(), 1));
         Row first = new Row(firstId, row.kind(), row.startMs(), row.speakerId(), ko1, ja1, firstSegIds, row.flags());
         List<Row> withFirst = new ArrayList<>(project.rows().size() + 1);
         withFirst.addAll(project.rows());
         withFirst.add(first);
-        String secondId = ReviewEdits.nextRowId(withFirst, row.id() + "_2");
+        String secondId = ReviewEdits.nextRowId(withFirst, secondOrigin != null ? secondOrigin : RowOrigins.splitId(row.id(), 2));
         Row second = new Row(secondId, row.kind(), secondStart, row.speakerId(), ko2, ja2, secondSegIds, row.flags());
 
         List<Row> nextRows = new ArrayList<>(project.rows().size() + 1);
@@ -189,35 +189,39 @@ final class RowSplitMerge {
 
     static final String OUT_OF_ORDER_MERGE =
             "STT 구간 순서가 엇갈려 병합하면 본문 순서가 뒤바뀝니다. 사이에 되살린 행을 다시 숨기고, 묶인 행을 먼저 분리한 뒤 되살리세요";
+    static final String QUESTION_JA_MERGE = "일본어 질문 행과 한국어 행은 열이 달라 병합할 수 없습니다";
 
-    /**
-     * 앞 행에 뒤 행보다 나중 구간·절이 있으면(비연속 행 사이를 되살린 경우, D-088) 본문을 이어 붙일 수 없다.
-     * 절 순서는 두 행의 절을 rows.json에서 모두 찾을 때만 본다.
-     */
-    static boolean isOutOfSttOrder(Row first, Row second, RowsResult rowsResult) {
-        return isAfter(first.segIds(), second.segIds())
-                || isAfter(unitIds(first, rowsResult), unitIds(second, rowsResult));
+    /** 두 행을 병합할 수 없으면 그 이유, 병합할 수 있으면 null. */
+    static String mergeBlockedReason(Row first, Row second, RowsResult rowsResult) {
+        if ((first.kind() == RowKind.QUESTION_JA) != (second.kind() == RowKind.QUESTION_JA)) {
+            return QUESTION_JA_MERGE;
+        }
+        // 앞 행에 뒤 행보다 나중 구간·절이 있으면(비연속 행 사이를 되살린 경우, D-088) 본문을 이어 붙일 수 없다.
+        boolean segsOutOfOrder = !first.segIds().isEmpty() && !second.segIds().isEmpty()
+                && Collections.max(first.segIds()) > Collections.min(second.segIds());
+        return segsOutOfOrder || unitsOutOfOrder(new RowOrigins(rowsResult), first, second) ? OUT_OF_ORDER_MERGE : null;
     }
 
-    private static List<Integer> unitIds(Row row, RowsResult rowsResult) {
-        return ReviewEdits.findMatchingUnits(row, rowsResult).stream().map(Unit::id).toList();
+    /** 나눈 행처럼 어느 절이 들어 있는지 모르면, 어느 절이든 순서가 뒤바뀌는 경우만 막는다. */
+    private static boolean unitsOutOfOrder(RowOrigins origins, Row first, Row second) {
+        RowOrigins.Origin a = origins.of(first);
+        RowOrigins.Origin b = origins.of(second);
+        if (a.units().isEmpty() || b.units().isEmpty()) {
+            return false;
+        }
+        int late = a.whole().isEmpty() ? a.units().getFirst().id()
+                : Math.max(a.units().getFirst().id(), a.whole().getLast().id());
+        int early = b.whole().isEmpty() ? b.units().getLast().id()
+                : Math.min(b.units().getLast().id(), b.whole().getFirst().id());
+        return late > early;
     }
 
-    private static boolean isAfter(List<Integer> first, List<Integer> second) {
-        return !first.isEmpty() && !second.isEmpty() && Collections.max(first) > Collections.min(second);
-    }
-
-    /** 인접한 두 행을 병합할 수 있는지 확인한다. QUESTION_JA와 한국어 행은 열 구조가 달라 합칠 수 없다. */
     static boolean canMerge(Row first, Row second) {
         return canMerge(first, second, null);
     }
 
     static boolean canMerge(Row first, Row second, RowsResult rowsResult) {
-        if (first == null || second == null) {
-            return false;
-        }
-        return (first.kind() == RowKind.QUESTION_JA) == (second.kind() == RowKind.QUESTION_JA)
-                && !isOutOfSttOrder(first, second, rowsResult);
+        return first != null && second != null && mergeBlockedReason(first, second, rowsResult) == null;
     }
 
     /**
@@ -235,11 +239,9 @@ final class RowSplitMerge {
         }
         Row first = project.rows().get(firstIndex);
         Row second = project.rows().get(firstIndex + 1);
-        if (isOutOfSttOrder(first, second, rowsResult)) {
-            throw new IllegalArgumentException(OUT_OF_ORDER_MERGE);
-        }
-        if (!canMerge(first, second, rowsResult)) {
-            throw new IllegalArgumentException("일본어 질문(QUESTION_JA)과 한국어 행은 병합할 수 없습니다");
+        String blocked = mergeBlockedReason(first, second, rowsResult);
+        if (blocked != null) {
+            throw new IllegalArgumentException(blocked);
         }
         boolean questionJa = first.kind() == RowKind.QUESTION_JA;
         Set<Integer> segUnion = new TreeSet<>(first.segIds());
@@ -253,7 +255,13 @@ final class RowSplitMerge {
                 && !first.speakerId().equals(second.speakerId())) {
             flags = ReviewEdits.withFlag(flags, Flag.SPEAKER_UNSURE);
         }
-        String mergedId = ReviewEdits.mergeRowIds(first.id(), second.id());
+        // 한쪽만 번역이 비었으면 합친 뒤에는 `번역 확인`이 사라지므로 내용 확인으로 남긴다(D-107).
+        if (!ReviewEdits.isBlank(ja)
+                && (TranslationValidator.needsTranslation(first) || TranslationValidator.needsTranslation(second))) {
+            flags = ReviewEdits.withFlag(flags, Flag.TEXT_UNSURE);
+        }
+        // 두 행의 절을 나중에도 찾을 수 있게 ID를 모두 남긴다(D-105).
+        String mergedId = first.id() + "+" + second.id();
         Row merged = new Row(mergedId, first.kind(), startMs, speakerId, ko, ja, List.copyOf(segUnion), flags);
 
         List<Row> nextRows = new ArrayList<>(project.rows().size() - 1);
@@ -278,7 +286,7 @@ final class RowSplitMerge {
                 return row.startMs();
             }
             SttSegment firstOfSecond = secondSegs.getFirst();
-            List<Word> candidateWords = eligibleSecondWords(firstOfSecond, row, rowsResult);
+            List<Word> candidateWords = rowWords(project, firstOfSecond, row, rowsResult);
             Long matched = wordStartMatchingPrefix(candidateWords, secondKo);
             if (matched != null) {
                 return matched;
@@ -291,30 +299,27 @@ final class RowSplitMerge {
         if (row.segIds().size() == 1) {
             SttSegment seg = ReviewEdits.segmentMap(project).get(row.segIds().getFirst());
             if (seg != null) {
-                return wordStartAfterPrefix(seg, row, firstKo, secondKo, rowsResult);
+                return wordStartAfterPrefix(seg, row, rowWords(project, seg, row, rowsResult), firstKo, secondKo);
             }
         }
         return row.startMs();
     }
 
+    /** 나누기 전 원문에서 이쪽 구간에 해당하는 한국어. 절의 일부만 가진 행은 실제로 가진 단어만 잇는다. */
+    private static String rowKo(
+            Project project, Row row, List<SttSegment> segs, List<Unit> units, List<Unit> otherUnits, RowsResult rowsResult) {
+        if (units.isEmpty() && otherUnits.isEmpty()) {
+            return ReviewEdits.joinSegmentKo(segs);
+        }
+        if (!new RowOrigins(rowsResult).of(row).exactUnits().isEmpty()) {
+            return ReviewEdits.joinUnitKo(units);
+        }
+        return segs.stream().flatMap(seg -> rowWords(project, seg, row, rowsResult).stream())
+                .map(w -> w.text().strip()).collect(Collectors.joining(" "));
+    }
+
     private static List<Unit> unitsForSegmentSubset(Row row, List<Integer> segSubset, RowsResult rowsResult) {
-        if (rowsResult == null || segSubset.isEmpty()) {
-            return List.of();
-        }
-        Set<Integer> allowedSegs = new HashSet<>(segSubset);
-        List<Unit> matched = ReviewEdits.findMatchingUnits(row, rowsResult);
-        if (!matched.isEmpty()) {
-            return matched.stream().filter(u -> allowedSegs.contains(u.segId())).toList();
-        }
-        Set<Integer> ignoredUnits = new HashSet<>(rowsResult.ignoredUnitIds());
-        Set<Integer> restoredUnits = ReviewEdits.restoredUnitIdsInRowId(row.id());
-        List<Unit> result = new ArrayList<>();
-        for (Unit u : rowsResult.units()) {
-            if (allowedSegs.contains(u.segId()) && (!ignoredUnits.contains(u.id()) || restoredUnits.contains(u.id()))) {
-                result.add(u);
-            }
-        }
-        return result;
+        return new RowOrigins(rowsResult).of(row).units().stream().filter(u -> segSubset.contains(u.segId())).toList();
     }
 
     private static String joinUnitText(List<Unit> units) {
@@ -335,36 +340,31 @@ final class RowSplitMerge {
     }
 
     /**
-     * rows.json이 있으면 뒤 첫 구간의 비무시 절(또는 이 행이 복원한 절) 단어만 후보로 제한해
-     * 제외된 앞 절이 같은 단어로 시작하더라도 잘못된 시각을 고르지 않게 한다(절대 규칙 1).
+     * 구간에서 이 행이 가진 단어. rows.json이 있으면 이 행의 절에서만 고르고, 행 시각부터 같은 절을 나눠 가진 다음 행의 시각 전까지만 본다.
+     * 다른 행이나 무시된 절의 시각을 가져오지 않게 하려는 것이다(D-040·D-105·절대 규칙 1).
      */
-    private static List<Word> eligibleSecondWords(SttSegment seg, Row row, RowsResult rowsResult) {
-        if (rowsResult != null) {
-            Set<Integer> ignoredUnits = new HashSet<>(rowsResult.ignoredUnitIds());
-            Set<Integer> restoredUnits = ReviewEdits.restoredUnitIdsInRowId(row.id());
-            List<Word> unitWords = new ArrayList<>();
-            boolean hadUnitsForSeg = false;
-            for (Unit u : rowsResult.units()) {
-                if (u.segId() != seg.id()) {
-                    continue;
-                }
-                hadUnitsForSeg = true;
-                if (ignoredUnits.contains(u.id()) && !restoredUnits.contains(u.id())) {
-                    continue;
-                }
-                List<Word> ws = "ko".equals(u.lang()) || u.ko() == null ? u.words() : u.ko().words();
-                if (ws != null && !ws.isEmpty()) {
-                    unitWords.addAll(ws);
-                } else {
-                    String text = "ko".equals(u.lang()) ? u.text() : u.ko() == null ? "" : u.ko().text();
-                    unitWords.add(new Word(u.startMs(), u.endMs(), text == null ? "" : text));
-                }
-            }
-            if (hadUnitsForSeg && !unitWords.isEmpty()) {
-                return unitWords;
+    private static List<Word> rowWords(Project project, SttSegment seg, Row row, RowsResult rowsResult) {
+        RowOrigins origins = new RowOrigins(rowsResult);
+        List<Unit> units = origins.of(row).units().stream().filter(u -> u.segId() == seg.id()).toList();
+        List<Word> words = new ArrayList<>();
+        for (Unit u : units) {
+            List<Word> ws = "ko".equals(u.lang()) || u.ko() == null ? u.words() : u.ko().words();
+            if (ws.isEmpty()) {
+                words.add(new Word(u.startMs(), u.endMs(), ReviewEdits.unitKoText(u)));
+            } else {
+                words.addAll(ws);
             }
         }
-        return ReviewEdits.koWords(seg);
+        if (words.isEmpty()) {
+            words = ReviewEdits.koWords(seg);
+        }
+        long from = row.startMs() == null ? 0 : row.startMs();
+        // 사이에 되살린 절처럼 이 행의 절이 아닌 행은 경계가 아니다.
+        long until = project.rows().stream()
+                .filter(r -> r.startMs() != null && r.startMs() > from && r.segIds().contains(seg.id())
+                        && (units.isEmpty() || !Collections.disjoint(origins.of(r).units(), units)))
+                .mapToLong(Row::startMs).min().orElse(Long.MAX_VALUE);
+        return words.stream().filter(w -> w.startMs() >= from && w.startMs() < until).toList();
     }
 
     /**
@@ -401,34 +401,14 @@ final class RowSplitMerge {
      * 같은 부모 구간을 쓰는 다른 행의 단어나 무시된 절의 시각으로 넘어가지 않는다(D-040·절대 규칙 1).
      */
     private static Long wordStartAfterPrefix(
-            SttSegment seg, Row row, String firstKo, String secondKo, RowsResult rowsResult) {
+            SttSegment seg, Row row, List<Word> words, String firstKo, String secondKo) {
         Long rowStartMs = row.startMs();
-        if (ReviewEdits.isBlank(firstKo)) {
-            return rowStartMs;
-        }
-        List<Word> words = singleRowCandidateWords(seg, row, rowsResult);
-        if (words.size() < 2) {
-            return rowStartMs;
-        }
         int targetLen = compactLength(firstKo);
         if (targetLen <= 0) {
             return rowStartMs;
         }
-        int startIdx = 0;
-        if (rowStartMs != null) {
-            startIdx = words.size();
-            for (int i = 0; i < words.size(); i++) {
-                if (words.get(i).startMs() >= rowStartMs) {
-                    startIdx = i;
-                    break;
-                }
-            }
-        }
-        if (startIdx >= words.size() - 1) {
-            return rowStartMs;
-        }
         int seen = 0;
-        for (int i = startIdx; i < words.size() - 1; i++) {
+        for (int i = 0; i < words.size() - 1; i++) {
             seen += compactLength(words.get(i).text());
             if (seen >= targetLen) {
                 int afterIdx = i + 1;
@@ -439,33 +419,6 @@ final class RowSplitMerge {
             }
         }
         return rowStartMs;
-    }
-
-    /** 단일 구간 행 분리 시 선택 행에 속한 절의 단어만 반환해 같은 구간의 다른 행 단어가 섞이지 않게 한다. */
-    private static List<Word> singleRowCandidateWords(SttSegment seg, Row row, RowsResult rowsResult) {
-        if (rowsResult != null) {
-            List<Unit> ownUnits = ReviewEdits.findMatchingUnits(row, rowsResult);
-            if (!ownUnits.isEmpty()) {
-                List<Word> words = new ArrayList<>();
-                for (Unit u : ownUnits) {
-                    List<Word> ws = "ko".equals(u.lang()) || u.ko() == null ? u.words() : u.ko().words();
-                    if (ws != null && !ws.isEmpty()) {
-                        words.addAll(ws);
-                    } else {
-                        String text = "ko".equals(u.lang()) ? u.text() : u.ko() == null ? "" : u.ko().text();
-                        words.add(new Word(u.startMs(), u.endMs(), text == null ? "" : text));
-                    }
-                }
-                return words;
-            }
-            // rows.json에서 같은 구간이 여러 절로 나뉘어 있는데 선택 행의 절 대응을 모르면 다른 행의 단어를 빌려 오지 않는다. 글자·숫자가 없는 절은 행이 되지 않아 세지 않는다(D-096).
-            long unitsInSeg = rowsResult.units().stream()
-                    .filter(u -> u.segId() == seg.id() && u.hasLetterOrDigit()).count();
-            if (unitsInSeg > 1) {
-                return List.of();
-            }
-        }
-        return ReviewEdits.koWords(seg);
     }
 
     private static double splitRatio(String left, String right, int segSplitIndex, int segCount) {
