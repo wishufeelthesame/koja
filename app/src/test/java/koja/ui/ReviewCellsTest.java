@@ -1,17 +1,34 @@
 package koja.ui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import javafx.application.Platform;
+import javafx.beans.property.ReadOnlyStringWrapper;
+import javafx.collections.FXCollections;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextField;
 import koja.core.Project;
 import koja.core.Project.Flag;
 import koja.core.Project.Row;
 import koja.core.Project.RowKind;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class ReviewCellsTest {
+    /** 셀과 입력칸을 만들려면 JavaFX가 떠 있어야 한다. 창은 만들지 않고, 맥에서 Dock 아이콘과 포커스도 건드리지 않는다. */
+    @BeforeAll
+    static void startJavaFx() {
+        System.setProperty("glass.taskbarApplication", "false");
+        Platform.startup(() -> {});
+    }
+
     private static Row row(RowKind kind, String ko, String ja, Flag... flags) {
         return new Row("r1", kind, 0L, "S1", ko, ja, List.of(1), List.of(flags));
     }
@@ -66,5 +83,40 @@ class ReviewCellsTest {
         Project cleared = ReviewEdits.setRowJa(filled, 0, "");
         assertMarked(cleared.rows().getFirst());
         assertEquals(List.of(), cleared.rows().getFirst().flags());
+    }
+
+    /** ja 칸의 편집을 시작해 typed를 입력하고(null이면 그대로) 확정했을 때 표가 받은 확정 값들. 창은 띄우지 않는다. */
+    private static List<String> commits(String ja, String typed) {
+        List<String> commits = new ArrayList<>();
+        TableView<Row> table = new TableView<>(FXCollections.observableArrayList(row(RowKind.LINE, "가", ja)));
+        table.setEditable(true);
+        TableColumn<Row, String> column = new TableColumn<>();
+        column.setCellValueFactory(c -> new ReadOnlyStringWrapper(c.getValue().ja() == null ? "" : c.getValue().ja()));
+        column.setOnEditCommit(e -> commits.add(e.getNewValue()));
+        table.getColumns().add(column);
+        ReviewCells.EditCell cell = new ReviewCells.EditCell(false, c -> {}, c -> {});
+        cell.updateTableView(table);
+        cell.updateTableColumn(column);
+        cell.updateIndex(0);
+
+        cell.startEdit();
+        assertTrue(cell.isEditing());
+        if (typed != null) {
+            ((TextField) cell.getGraphic()).setText(typed);
+        }
+        cell.commitCurrentText();
+        assertFalse(cell.isEditing());
+        return commits;
+    }
+
+    @Test
+    void committingUntouchedCellKeepsStoredValue() {
+        // TextField는 줄바꿈을 지운다. 이미 저장된 프로젝트의 줄바꿈이 열었다 닫기만 해도 사라지면 안 된다.
+        assertEquals(List.of(), commits("一つ目です。\n二つ目です。", null));
+        // 번역이 없는(null) 칸은 표에 ""로 보인다. 그대로 닫을 때 ""로 확정하면 저장 안 한 변경이 생긴다.
+        assertEquals(List.of(), commits(null, null));
+
+        assertEquals(List.of("直しました"), commits("一つ目です。\n二つ目です。", "直しました"));
+        assertEquals(List.of(""), commits("あ", ""));
     }
 }

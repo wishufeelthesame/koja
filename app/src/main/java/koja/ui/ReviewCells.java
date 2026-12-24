@@ -275,28 +275,40 @@ final class ReviewCells {
         private final boolean koColumn;
         private final Consumer<EditCell> onStart;
         private final Consumer<EditCell> onEnd;
+        private String shown = "";
 
         EditCell(boolean koColumn, Consumer<EditCell> onStart, Consumer<EditCell> onEnd) {
             this.koColumn = koColumn;
             this.onStart = onStart;
             this.onEnd = onEnd;
-            field.setOnAction(e -> commitEdit(field.getText()));
+            field.setOnAction(e -> commitCurrentText());
             field.setOnKeyPressed(e -> {
                 if (e.getCode() == KeyCode.ESCAPE) {
                     cancelEdit();
                 }
             });
             field.focusedProperty().addListener((obs, was, focused) -> {
-                if (!focused && isEditing()) {
-                    commitEdit(field.getText());
+                if (!focused) {
+                    commitCurrentText();
                 }
             });
         }
 
+        /** 고치지 않았으면 확정하지 않는다. TextField가 줄바꿈을 지우므로 그대로 확정하면 저장된 값이 바뀐다(D-096). */
         void commitCurrentText() {
-            if (isEditing()) {
+            if (!isEditing()) {
+                return;
+            }
+            if (field.getText().equals(shown)) {
+                cancelEdit();
+            } else {
                 commitEdit(field.getText());
             }
+        }
+
+        private void showInField(String value) {
+            field.setText(value == null ? "" : value);
+            shown = field.getText();
         }
 
         @Override
@@ -308,7 +320,7 @@ final class ReviewCells {
             super.startEdit();
             if (isEditing()) {
                 onStart.accept(this);
-                field.setText(getItem() == null ? "" : getItem());
+                showInField(getItem());
                 setText(null);
                 setGraphic(field);
                 field.requestFocus();
@@ -332,7 +344,7 @@ final class ReviewCells {
         protected void updateItem(String item, boolean empty) {
             super.updateItem(item, empty);
             if (isEditing()) {
-                field.setText(item == null ? "" : item);
+                showInField(item);
             } else {
                 showText();
             }

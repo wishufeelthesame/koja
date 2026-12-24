@@ -458,8 +458,9 @@ final class RowSplitMerge {
                 }
                 return words;
             }
-            // rows.json에서 같은 구간이 여러 절로 나뉘어 있는데 선택 행의 절 대응을 모르면 다른 행의 단어를 빌려 오지 않는다.
-            long unitsInSeg = rowsResult.units().stream().filter(u -> u.segId() == seg.id()).count();
+            // rows.json에서 같은 구간이 여러 절로 나뉘어 있는데 선택 행의 절 대응을 모르면 다른 행의 단어를 빌려 오지 않는다. 글자·숫자가 없는 절은 행이 되지 않아 세지 않는다(D-096).
+            long unitsInSeg = rowsResult.units().stream()
+                    .filter(u -> u.segId() == seg.id() && u.hasLetterOrDigit()).count();
             if (unitsInSeg > 1) {
                 return List.of();
             }

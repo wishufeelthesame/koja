@@ -49,7 +49,9 @@ final class WhisperJson {
             }
         }
         String lang = root.path("language").asString("").toLowerCase(Locale.ROOT);
-        return new Result(root.path("text").asString().strip(), CODES.getOrDefault(lang, lang), words);
+        // whisper-server는 조각마다 끝에 줄바꿈을 붙인다. 모델이 낸 글자가 아니고, 띄어쓰기는 다음 조각 앞에 따로 있어 줄바꿈만 뺀다(D-096).
+        String text = root.path("text").asString().replace("\n", "").strip();
+        return new Result(text, CODES.getOrDefault(lang, lang), words);
     }
 
     private static long clamp(long v, long lo, long hi) {

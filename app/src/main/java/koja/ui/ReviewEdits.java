@@ -432,7 +432,8 @@ final class ReviewEdits {
             Set<Integer> restoredUnits = restoredUnitIdsInProject(project);
             for (Integer unitId : rowsResult.ignoredUnitIds()) {
                 Unit u = unitById.get(unitId);
-                if (u != null && partiallyUsedSegs.contains(u.segId())
+                // 글자·숫자가 없는 절은 되살릴 내용이 없어 보이지 않는다(D-088·D-096).
+                if (u != null && u.hasLetterOrDigit() && partiallyUsedSegs.contains(u.segId())
                         && !ignoredSegs.contains(u.segId())
                         && !restoredUnits.contains(u.id())) {
                     result.add(new HiddenItem(u.segId(), u.id(), u.startMs(), u.endMs(),
@@ -534,12 +535,13 @@ final class ReviewEdits {
             }
         }
         // 일부 절만 무시된 구간의 행을 숨기면 복원 시 부모 구간 전체가 살아나 무시 절과 중복되므로 숨기기를 막는다(D-033·D-073).
+        // 글자·숫자가 없는 절은 되살아나도 겹치는 말이 없어 막지 않는다(D-096).
         if (rowsResult != null && !rowsResult.ignoredUnitIds().isEmpty()) {
             Map<Integer, Unit> unitById = unitMap(rowsResult);
             Set<Integer> segsWithIgnoredUnits = new HashSet<>();
             for (Integer ignoredUnitId : rowsResult.ignoredUnitIds()) {
                 Unit u = unitById.get(ignoredUnitId);
-                if (u != null) {
+                if (u != null && u.hasLetterOrDigit()) {
                     segsWithIgnoredUnits.add(u.segId());
                 }
             }

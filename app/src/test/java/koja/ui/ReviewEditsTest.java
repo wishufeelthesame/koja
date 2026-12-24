@@ -12,8 +12,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import koja.core.Project;
 import koja.core.Project.Flag;
 import koja.core.Project.KoCandidate;
@@ -24,11 +27,13 @@ import koja.core.Project.SttSegment;
 import koja.core.Project.VideoType;
 import koja.core.Project.Word;
 import koja.core.ProjectFiles;
+import koja.core.ProjectStore;
 import koja.core.StageStore;
 import koja.core.StageStore.RowsResult;
 import koja.core.StageStore.SpeakerRole;
 import koja.core.StageStore.Unit;
 import koja.core.StageStore.UnitRow;
+import koja.core.StructuredRows;
 import koja.engine.Pipeline;
 import koja.ui.ReviewEdits.HiddenItem;
 import koja.ui.ReviewEdits.RowsLoadResult;
@@ -176,6 +181,129 @@ class ReviewEditsTest {
         assertEquals("ru2_1", splitRestored.rows().get(2).id());
         assertEquals("ru2_2", splitRestored.rows().get(3).id());
         assertFalse(ReviewEdits.canHideRow(splitRestored, 2, rowsResult));
+    }
+
+    /** 구간 2 = 문장 + 마침표 절, 구간 3 = 문장 + 마침표 절 + 문장, 구간 4 = 문장 + 말이 있는 무시 절, 구간 5 = 마침표뿐. */
+    private Path punctuationProject() throws IOException {
+        List<SttSegment> segments = List.of(
+                new SttSegment(1, 0, 900, "質問です", "ja", "S1", List.of(new Word(100, 800, "質問です")), null),
+                new SttSegment(2, 1_000, 2_900, "첫 답변입니다.", "ko", "S1", List.of(new Word(1_000, 1_300, "첫"),
+                        new Word(1_500, 2_500, " 답변입니다"), new Word(2_600, 2_600, ".")), null),
+                new SttSegment(3, 3_000, 5_900, "앞 문장입니다. 뒤 문장입니다", "ko", "S1", List.of(
+                        new Word(3_000, 4_000, "앞 문장입니다"), new Word(4_100, 4_100, "."),
+                        new Word(4_500, 5_500, " 뒤 문장입니다")), null),
+                new SttSegment(4, 6_000, 7_900, "본문입니다 잡담", "ko", "S1", List.of(
+                        new Word(6_000, 6_900, "본문입니다"), new Word(7_000, 7_500, " 잡담")), null),
+                new SttSegment(5, 8_000, 8_900, ".", "ko", "S1", List.of(new Word(8_000, 8_000, ".")), null));
+        List<Unit> units = List.of(
+                new Unit(1, 1, 0, 900, "ja", "S1", "質問です", segments.get(0).words(), null),
+                new Unit(2, 2, 1_000, 2_500, "ko", "S1", "첫 답변입니다", segments.get(1).words().subList(0, 2), null),
+                new Unit(3, 2, 2_600, 2_600, "ko", "S1", ".", segments.get(1).words().subList(2, 3), null),
+                new Unit(4, 3, 3_000, 4_000, "ko", "S1", "앞 문장입니다", segments.get(2).words().subList(0, 1), null),
+                new Unit(5, 3, 4_100, 4_100, "ko", "S1", ".", segments.get(2).words().subList(1, 2), null),
+                new Unit(6, 3, 4_500, 5_500, "ko", "S1", "뒤 문장입니다", segments.get(2).words().subList(2, 3), null),
+                new Unit(7, 4, 6_000, 6_900, "ko", "S1", "본문입니다", segments.get(3).words().subList(0, 1), null),
+                new Unit(8, 4, 7_000, 7_500, "ko", "S1", "잡담", segments.get(3).words().subList(1, 2), null),
+                new Unit(9, 5, 8_000, 8_900, "ko", "S1", ".", segments.get(4).words(), null));
+        List<Speaker> speakers = List.of(new Speaker("S1", "선수A", true));
+        RowsResult rows = new RowsResult(StageStore.CURRENT_VERSION, "llama-server/gemma-4-e4b", VideoType.INTERVIEW_JA,
+                Map.of("S1", SpeakerRole.INTERVIEWEE), units,
+                List.of(new UnitRow("r1", RowKind.QUESTION_JA, List.of(1), List.of()),
+                        new UnitRow("r2", RowKind.LINE, List.of(2), List.of()),
+                        new UnitRow("r3", RowKind.LINE, List.of(4), List.of()),
+                        new UnitRow("r4", RowKind.LINE, List.of(6), List.of()),
+                        new UnitRow("r5", RowKind.LINE, List.of(7), List.of())),
+                List.of(3, 5, 8, 9));
+        StructuredRows.Projection out = StructuredRows.project(rows.rows(), rows.ignoredUnitIds(), units, speakers);
+        Project.Stage done = new Project.Stage(rows.engine(), true);
+        Project project = new Project(Project.CURRENT_VERSION, new Project.Source("a.mp4", 9_000),
+                new Project.Meta("t", "", List.of()), null, speakers, segments, out.rows(), out.ignoredSegIds(), null,
+                Map.of(Pipeline.STT, done, Pipeline.DIAR, done, Pipeline.ROWS, done));
+        Path file = tmp.resolve(ProjectFiles.PROJECT);
+        StageStore.saveRows(rows, tmp.resolve(ProjectFiles.ROWS));
+        Files.writeString(tmp.resolve(ProjectFiles.STT), "{}");
+        Files.writeString(tmp.resolve(ProjectFiles.DIAR), "{}");
+        ProjectStore.save(project, file);
+        return file;
+    }
+
+    /** 저장하고 다시 읽어도 rows.json과 이어지고, 다음 처리가 행을 새로 만들지 않으며, 모든 구간이 행이나 무시 목록 한쪽에만 있다. */
+    private static Project savedAndConsistent(Project project, Path file) throws IOException {
+        ProjectStore.save(project, file);
+        Project loaded = ProjectStore.load(file);
+        assertEquals(project, loaded);
+        RowsLoadResult rows = ReviewEdits.loadRowsResult(file, loaded);
+        assertNotNull(rows.rows());
+        assertFalse(rows.hasWarning(), rows.warning());
+        assertEquals(PipelineDialog.RowsFileState.OK, PipelineDialog.inspectRowsFile(file, loaded).state());
+        assertFalse(Pipeline.rebuildsRows(file, loaded));
+        Set<Integer> covered = new TreeSet<>(loaded.ignoredSegIds());
+        for (Row row : loaded.rows()) {
+            for (int seg : row.segIds()) {
+                assertFalse(loaded.ignoredSegIds().contains(seg), "행과 무시 목록에 함께 있음: " + seg);
+                covered.add(seg);
+            }
+        }
+        assertEquals(Set.of(1, 2, 3, 4, 5), covered);
+        return loaded;
+    }
+
+    private static int rowIndex(Project project, String id) {
+        return project.rows().stream().map(Row::id).toList().indexOf(id);
+    }
+
+    @Test
+    void ignoredPunctuationClausesAreNotListedAndDoNotBlockHiding() throws IOException {
+        Path file = punctuationProject();
+        Project base = ProjectStore.load(file);
+        RowsResult rows = ReviewEdits.loadRowsResult(file, base).rows();
+
+        // 마침표 절 3·5는 빼고, 말이 있는 무시 절 8과 통째로 무시된 구간 5(되살릴 길이 여기뿐)는 보인다.
+        assertEquals(Arrays.asList(8, null), ReviewEdits.hiddenItems(base, rows).stream().map(HiddenItem::unitId).toList());
+        assertEquals(List.of(4, 5), ReviewEdits.hiddenItems(base, rows).stream().map(HiddenItem::segId).toList());
+
+        assertTrue(ReviewEdits.canHideRow(base, rowIndex(base, "r2"), rows));
+        // 구간을 다른 행과 나눠 쓰거나 말이 있는 절이 무시된 구간은 그대로 막는다.
+        assertFalse(ReviewEdits.canHideRow(base, rowIndex(base, "r3"), rows));
+        assertFalse(ReviewEdits.canHideRow(base, rowIndex(base, "r5"), rows));
+
+        // 이제 숨길 수 있게 된 행도 번역이 있으면 확인 없이는 숨기지 않는다.
+        Project translated = ReviewEdits.setRowJa(base, rowIndex(base, "r2"), "最初の答えです");
+        assertTrue(ReviewEdits.willLoseEditsOnHide(translated, rowIndex(base, "r2"), rows));
+        assertThrows(IllegalStateException.class,
+                () -> ReviewEdits.hideRow(translated, rowIndex(base, "r2"), rows, false));
+
+        Project hidden = savedAndConsistent(ReviewEdits.hideRow(base, rowIndex(base, "r2"), rows, true), file);
+        assertEquals(List.of(2, 5), hidden.ignoredSegIds());
+
+        // 되살려도 마침표 절이 따로 다시 뜨지 않고, 다시 숨길 수 있다.
+        Project restored = savedAndConsistent(ReviewEdits.restoreIgnoredSegment(hidden, 2, rows), file);
+        int rs2 = rowIndex(restored, "rs2");
+        assertEquals("첫 답변입니다.", restored.rows().get(rs2).ko());
+        assertEquals(List.of(4, 5), ReviewEdits.hiddenItems(restored, rows).stream().map(HiddenItem::segId).toList());
+        assertTrue(ReviewEdits.canHideRow(restored, rs2, rows));
+
+        // 마침표 절을 다른 행의 절로 세지 않아, 되살린 행을 나눠도 뒤 행이 실제 단어 시각을 갖는다.
+        Project split = savedAndConsistent(
+                RowSplitMerge.splitRow(restored, rs2, 0, "첫", "답변입니다.", null, null, rows), file);
+        assertEquals(1_500L, split.rows().get(rs2 + 1).startMs());
+    }
+
+    @Test
+    void rowMergedAcrossPunctuationClauseCanBeHiddenAndRestored() throws IOException {
+        Path file = punctuationProject();
+        Project base = ProjectStore.load(file);
+        RowsResult rows = ReviewEdits.loadRowsResult(file, base).rows();
+
+        Project merged = savedAndConsistent(RowSplitMerge.mergeRows(base, rowIndex(base, "r3"), rows), file);
+        int at = rowIndex(merged, "r3+m");
+        assertTrue(ReviewEdits.canHideRow(merged, at, rows));
+        assertTrue(ReviewEdits.willLoseEditsOnHide(merged, at, rows));
+
+        Project hidden = savedAndConsistent(ReviewEdits.hideRow(merged, at, rows, true), file);
+        assertEquals(List.of(3, 5), hidden.ignoredSegIds());
+        Project restored = savedAndConsistent(ReviewEdits.restoreIgnoredSegment(hidden, 3, rows), file);
+        assertEquals("앞 문장입니다. 뒤 문장입니다", restored.rows().get(rowIndex(restored, "rs3")).ko());
     }
 
     @Test
