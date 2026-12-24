@@ -1,17 +1,23 @@
 package koja.ui;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.SequencedMap;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import koja.core.Project.Row;
 import koja.core.StageStore.RowsResult;
 import koja.core.StageStore.Unit;
@@ -19,23 +25,30 @@ import koja.core.StageStore.UnitRow;
 
 /**
  * 검수 행이 rows.json의 어느 절에서 왔는지 행 ID로 찾는다(D-105). project.json 행은 구간 ID만 갖고 있어 구간을 여럿이 나눠 쓰면 구별할 수 없다.
- * ID는 원래 행 `r<N>`, 절 하나 `ru<절>`, 되살린 구간 `rs<구간>`이고 병합하면 두 ID를 `+`로 잇는다. 구간 경계에서 나누면 양쪽에 자기 절만 남기고,
- * 한 구간 안에서 나누면 어느 절인지 알 수 없어 모든 출처 뒤에 `_<번호>`를 붙인다.
+ * ID는 원래 행 `r<N>`, 절 하나 `ru<절>`, 되살린 구간 `rs<구간>`이고 병합하면 두 ID를 `.`으로 잇는다. 출처 뒤의 `_<번호>`는 그 일부가 들어 있다는 뜻,
+ * `~<번호>`는 들어 있을 수도 있다는 뜻이다. `+`가 든 ID는 예전 버전이 병합한 행이라 출처가 빠져 있을 수 있다.
  */
 final class RowOrigins {
     static final String RESTORED_UNIT_PREFIX = "ru";
     static final String RESTORED_SEGMENT_PREFIX = "rs";
     private static final Pattern RESTORED = Pattern.compile("(ru|rs)(\\d{1,9})");
-    private static final Pattern SPLIT_SUFFIX = Pattern.compile("(_\\d+)+$");
+    private static final Pattern PART = Pattern.compile("(.*?)((?:[_~]\\d+)*)", Pattern.DOTALL);
 
     /**
-     * 행의 절(id 순). units는 들어 있을 수 있는 절이라 실제보다 넓을 수 있다. 한 구간 안에서 나눈 행은 나누기 전의 절이고, 출처를 모르는 행
-     * (known이 거짓, 예전 버전의 `+m`)은 그 구간에서 무시되지 않은 절까지 넣는다. whole은 그중 통째로 들어 있는 절이다.
+     * 행의 절(id 순). units는 들어 있을 수 있는 절이라 실제보다 넓을 수 있고, exact면 units가 통째로 들어 있다. known이 거짓이면 ID로 출처를 찾지 못해
+     * 그 구간에서 무시되지 않은 절까지 넣은 것이다. 실제로 든 절 가운데 가장 뒤의 id는 latest 이상, 가장 앞의 id는 earliest 이하다.
      */
-    record Origin(List<Unit> units, List<Unit> whole, boolean known) {
+    record Origin(List<Unit> units, boolean known, boolean exact, int latest, int earliest) {
         /** 이 행의 절을 정확히 알 때만 돌려준다. 아니면 빈 목록이다. */
         List<Unit> exactUnits() {
-            return known && whole.size() == units.size() ? units : List.of();
+            return exact ? units : List.of();
+        }
+    }
+
+    /** ID를 `.`으로 나눈 출처 하나. unitIds가 비었으면 rows.json에서 찾지 못한 것이다. */
+    private record Part(String base, String suffix, List<Integer> unitIds) {
+        String id() {
+            return base + suffix;
         }
     }
 
@@ -69,34 +82,84 @@ final class RowOrigins {
     }
 
     Origin of(Row row) {
-        Set<Integer> ids = new TreeSet<>();
-        Set<Integer> whole = new TreeSet<>();
-        boolean known = row.id() != null;
-        for (String part : known ? row.id().split("\\+") : new String[0]) {
-            String base = SPLIT_SUFFIX.matcher(part).replaceFirst("");
-            List<Integer> found = baseUnitIds(base);
-            known &= !found.isEmpty();
-            ids.addAll(found);
-            if (base.equals(part)) {
-                whole.addAll(found);
-            }
-        }
         Set<Integer> rowSegs = Set.copyOf(row.segIds());
-        Set<Integer> foundSegs = ids.stream().map(id -> units.get(id).segId()).collect(Collectors.toSet());
-        // 구간이 어긋나면 출처 일부가 ID에서 빠진 행이다. 예전 버전에서 나눈 행은 구간 경계에서 나눴어도 나누기 전 ID를 갖고 있다.
-        known &= whole.size() == ids.size() ? foundSegs.equals(rowSegs) : foundSegs.containsAll(rowSegs);
-        if (!known) {
-            for (Integer segId : rowSegs) {
-                List<Integer> inSeg = unitIdsBySeg.getOrDefault(segId, List.of());
-                List<Integer> kept = inSeg.stream().filter(id -> !ignoredUnitIds.contains(id)).toList();
-                ids.addAll(kept.isEmpty() ? inSeg : kept);
+        Set<Integer> foundSegs = new HashSet<>();
+        Set<Integer> ids = new TreeSet<>();
+        boolean known = true;
+        boolean exact = true;
+        int latest = Integer.MIN_VALUE;
+        int earliest = Integer.MAX_VALUE;
+        for (Part part : parts(row)) {
+            known &= !part.unitIds().isEmpty();
+            exact &= part.suffix().isEmpty();
+            part.unitIds().forEach(id -> foundSegs.add(units.get(id).segId()));
+            List<Integer> inside = part.unitIds().stream().filter(id -> rowSegs.contains(units.get(id).segId())).toList();
+            ids.addAll(inside);
+            if (!inside.isEmpty() && !part.suffix().contains("~")) {
+                boolean whole = part.suffix().isEmpty();
+                latest = Math.max(latest, whole ? inside.getLast() : inside.getFirst());
+                earliest = Math.min(earliest, whole ? inside.getFirst() : inside.getLast());
             }
         }
-        return new Origin(unitsIn(ids, rowSegs), known ? unitsIn(whole, rowSegs) : List.of(), known);
+        // 구간이 어긋나면 출처 일부가 ID에서 빠진 행이다. 예전 버전에서 나눈 행은 구간 경계에서 나눴어도 나누기 전 ID를 갖고 있다.
+        known &= exact ? foundSegs.equals(rowSegs) : foundSegs.containsAll(rowSegs);
+        if (!known) {
+            ids.addAll(notIgnoredIn(rowSegs));
+        }
+        if (!ids.isEmpty()) {
+            latest = Math.max(latest, Collections.min(ids));
+            earliest = Math.min(earliest, Collections.max(ids));
+        }
+        return new Origin(ids.stream().map(units::get).toList(), known, known && exact, latest, earliest);
     }
 
-    private List<Unit> unitsIn(Set<Integer> unitIds, Set<Integer> segIds) {
-        return unitIds.stream().map(units::get).filter(u -> segIds.contains(u.segId())).toList();
+    private List<Part> parts(Row row) {
+        String id = String.valueOf(row.id());
+        if (id.contains("+") && !units.isEmpty()) {
+            // 예전 버전은 병합한 뒤 행을 빠뜨리거나 `+m`으로만 남겼고, 나눌 때도 전체 뒤에만 번호를 붙였다. 있을 수 있는 절을 모두 적는다.
+            Set<Integer> ids = new TreeSet<>(notIgnoredIn(row.segIds()));
+            for (String old : id.split("[+.]")) {
+                part(old).unitIds().stream().filter(u -> row.segIds().contains(units.get(u).segId())).forEach(ids::add);
+            }
+            if (!ids.isEmpty()) {
+                return ids.stream().map(u -> new Part(RESTORED_UNIT_PREFIX + u, "~0", List.of(u))).toList();
+            }
+        }
+        List<Part> parts = new ArrayList<>();
+        for (String text : id.split("\\.")) {
+            Part part = part(text);
+            List<Integer> inside = part.unitIds().stream().filter(u -> row.segIds().contains(units.get(u).segId())).toList();
+            if (part.suffix().isEmpty() || inside.isEmpty() || inside.size() == part.unitIds().size()) {
+                parts.add(part);
+                continue;
+            }
+            // 예전 버전이 구간 경계에서 나눈 행이다. 다른 쪽 구간의 절을 남겨 두면 그 구간의 행과 병합했을 때 없는 절이 든 것으로 보인다.
+            String suffix = inside.size() == 1 ? part.suffix() : part.suffix().replace('_', '~');
+            inside.forEach(u -> parts.add(new Part(RESTORED_UNIT_PREFIX + u, suffix, List.of(u))));
+        }
+        return parts;
+    }
+
+    private Part part(String text) {
+        Matcher m = PART.matcher(text);
+        m.matches();
+        return new Part(m.group(1), m.group(2), baseUnitIds(m.group(1)));
+    }
+
+    /** 구간마다 무시되지 않은 절. 모두 무시된 구간은 통째로 되살린 것이므로 모든 절이다. */
+    private Set<Integer> notIgnoredIn(Collection<Integer> segIds) {
+        Set<Integer> ids = new HashSet<>();
+        for (Integer segId : segIds) {
+            List<Integer> inSeg = unitIdsBySeg.getOrDefault(segId, List.of());
+            List<Integer> kept = inSeg.stream().filter(id -> !ignoredUnitIds.contains(id)).toList();
+            ids.addAll(kept.isEmpty() ? inSeg : kept);
+        }
+        return ids;
+    }
+
+    /** 두 행을 병합한 행의 ID. */
+    String mergedId(Row first, Row second) {
+        return Stream.of(first, second).flatMap(r -> parts(r).stream()).map(Part::id).collect(Collectors.joining("."));
     }
 
     /** 구간 경계에서 나눈 한쪽의 ID. 한쪽에만 있는 출처는 그대로 두고, 걸친 출처는 이쪽 절만 남긴다. 출처를 모르면 null. */
@@ -105,22 +168,69 @@ final class RowOrigins {
             return null;
         }
         List<String> kept = new ArrayList<>();
-        for (String part : row.id().split("\\+")) {
-            String base = SPLIT_SUFFIX.matcher(part).replaceFirst("");
-            List<Integer> all = baseUnitIds(base);
-            List<Integer> inside = all.stream().filter(id -> segIds.contains(units.get(id).segId())).toList();
-            if (inside.size() == all.size()) {
-                kept.add(part);
+        for (Part part : parts(row)) {
+            List<Integer> inside = part.unitIds().stream().filter(id -> segIds.contains(units.get(id).segId())).toList();
+            if (inside.size() == part.unitIds().size()) {
+                kept.add(part.id());
             } else {
-                inside.forEach(id -> kept.add(RESTORED_UNIT_PREFIX + id + part.substring(base.length())));
+                inside.forEach(id -> kept.add(RESTORED_UNIT_PREFIX + id + part.suffix()));
             }
         }
-        return String.join("+", kept);
+        return String.join(".", kept);
     }
 
-    /** 한 구간 안에서 나눈 n번째 행의 ID. */
-    static String splitId(String rowId, int n) {
-        return String.valueOf(rowId).replace("+", "_" + n + "+") + "_" + n;
+    /** 한 구간 안에서 나눈 앞·뒤 행의 ID. 어느 절이 어느 쪽인지 모를 때 쓴다. 출처가 여럿이면 한쪽에 하나도 없는 출처가 있을 수 있다. */
+    List<String> splitIds(Row row) {
+        List<Part> parts = parts(row);
+        String mark = parts.size() == 1 ? "_" : "~";
+        return IntStream.of(1, 2)
+                .mapToObj(n -> parts.stream().map(p -> p.id() + mark + n).collect(Collectors.joining("."))).toList();
+    }
+
+    /**
+     * 한 구간 안에서 나눈 앞·뒤 행의 ID. lengths는 이 행에 실제로 든 절의 글자 수(절 순서), wholeIds는 그중 통째로 든 절,
+     * firstLength는 앞 행의 글자 수다. 나눌 자리에 걸친 절만 `_1`·`_2`를 붙인다.
+     */
+    List<String> splitIds(Row row, SequencedMap<Integer, Integer> lengths, Set<Integer> wholeIds, int firstLength) {
+        Set<Integer> before = new HashSet<>();
+        Set<Integer> after = new HashSet<>();
+        int at = 0;
+        for (Map.Entry<Integer, Integer> e : lengths.entrySet()) {
+            int end = at + e.getValue();
+            if (at < firstLength || end <= firstLength) {
+                before.add(e.getKey());
+            }
+            if (end > firstLength) {
+                after.add(e.getKey());
+            }
+            at = end;
+        }
+        Set<String> first = new LinkedHashSet<>();
+        Set<String> second = new LinkedHashSet<>();
+        for (Part part : parts(row)) {
+            boolean whole = wholeIds.containsAll(part.unitIds());
+            if (whole && Collections.disjoint(after, part.unitIds())) {
+                first.add(part.base());
+                continue;
+            }
+            if (whole && Collections.disjoint(before, part.unitIds())) {
+                second.add(part.base());
+                continue;
+            }
+            for (Integer id : part.unitIds()) {
+                String name = (part.unitIds().size() == 1 ? part.base() : RESTORED_UNIT_PREFIX + id)
+                        + (wholeIds.contains(id) ? "" : part.suffix().replace('~', '_'));
+                boolean both = before.contains(id) && after.contains(id);
+                if (before.contains(id)) {
+                    first.add(both ? name + "_1" : name);
+                }
+                if (after.contains(id)) {
+                    second.add(both ? name + "_2" : name);
+                }
+            }
+        }
+        return first.isEmpty() || second.isEmpty() ? splitIds(row)
+                : List.of(String.join(".", first), String.join(".", second));
     }
 
     /** 이 행들에 들어 있거나 들어 있을 수 있는 절 ID. */

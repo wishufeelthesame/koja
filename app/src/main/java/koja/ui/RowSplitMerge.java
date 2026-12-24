@@ -2,8 +2,11 @@ package koja.ui;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.SequencedMap;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
@@ -162,16 +165,14 @@ final class RowSplitMerge {
         if (questionJa && ReviewEdits.isBlank(ja1) && ReviewEdits.isBlank(ja2)) {
             throw new IllegalArgumentException("분리할 일본어 질문 내용이 비어 있습니다");
         }
-        // 두 행이 구간을 나눠 가지면 각자의 절을 ID에 남기고, 한 구간을 함께 쓰면 `_1`·`_2`를 붙인다(D-105).
-        RowOrigins origins = new RowOrigins(rowsResult);
-        String firstOrigin = row.segIds().size() >= 2 ? origins.idWithin(row, firstSegIds) : null;
-        String secondOrigin = row.segIds().size() >= 2 ? origins.idWithin(row, secondSegIds) : null;
-        String firstId = ReviewEdits.nextRowId(project.rows(), firstOrigin != null ? firstOrigin : RowOrigins.splitId(row.id(), 1));
+        List<String> ids = splitIds(project, row, firstSegIds, secondSegIds,
+                questionJa ? ja1 : ko1, questionJa ? ja2 : ko2, rowsResult);
+        String firstId = ReviewEdits.nextRowId(project.rows(), ids.getFirst());
         Row first = new Row(firstId, row.kind(), row.startMs(), row.speakerId(), ko1, ja1, firstSegIds, row.flags());
         List<Row> withFirst = new ArrayList<>(project.rows().size() + 1);
         withFirst.addAll(project.rows());
         withFirst.add(first);
-        String secondId = ReviewEdits.nextRowId(withFirst, secondOrigin != null ? secondOrigin : RowOrigins.splitId(row.id(), 2));
+        String secondId = ReviewEdits.nextRowId(withFirst, ids.getLast());
         Row second = new Row(secondId, row.kind(), secondStart, row.speakerId(), ko2, ja2, secondSegIds, row.flags());
 
         List<Row> nextRows = new ArrayList<>(project.rows().size() + 1);
@@ -185,6 +186,38 @@ final class RowSplitMerge {
         }
         return ReviewEdits.copy(project, project.videoType(), project.speakers(), List.copyOf(nextRows),
                 project.ignoredSegIds());
+    }
+
+    /** 나눈 앞·뒤 행의 ID. 어느 절이 어느 쪽에 들었는지 아는 만큼 남긴다(D-105). */
+    private static List<String> splitIds(Project project, Row row, List<Integer> firstSegIds, List<Integer> secondSegIds,
+            String firstText, String secondText, RowsResult rowsResult) {
+        RowOrigins origins = new RowOrigins(rowsResult);
+        if (row.segIds().size() >= 2) {
+            String first = origins.idWithin(row, firstSegIds);
+            return first == null ? origins.splitIds(row) : List.of(first, origins.idWithin(row, secondSegIds));
+        }
+        RowOrigins.Origin own = origins.of(row);
+        boolean questionJa = row.kind() == RowKind.QUESTION_JA;
+        SequencedMap<Integer, Integer> lengths = new LinkedHashMap<>();
+        Set<Integer> whole = new HashSet<>();
+        StringBuilder text = new StringBuilder();
+        for (Unit u : own.units()) {
+            String full = compactString(questionJa ? u.text() : joinWords(unitKoWords(u)));
+            // 일본어 질문은 시각이 없어, 나눈 적이 있으면 어느 단어를 가졌는지 찾을 수 없다.
+            String part = questionJa ? own.exact() ? full : ""
+                    : compactString(joinWords(inRowSpan(project, u.segId(), row, List.of(u), rowsResult, unitKoWords(u))));
+            if (!part.isEmpty()) {
+                lengths.put(u.id(), part.length());
+                text.append(part);
+            }
+            if (part.equals(full)) {
+                whole.add(u.id());
+            }
+        }
+        // 교정한 본문은 원래 단어와 맞춰 볼 수 없다. 틀린 절을 적으면 그 말이 겹치거나 사라지므로 모른다고 남긴다.
+        boolean untouched = !text.isEmpty() && compactEquals(text.toString(), questionJa ? row.ja() : row.ko())
+                && text.toString().equals(compactString(firstText) + compactString(secondText));
+        return untouched ? origins.splitIds(row, lengths, whole, compactString(firstText).length()) : origins.splitIds(row);
     }
 
     static final String OUT_OF_ORDER_MERGE =
@@ -204,16 +237,7 @@ final class RowSplitMerge {
 
     /** 나눈 행처럼 어느 절이 들어 있는지 모르면, 어느 절이든 순서가 뒤바뀌는 경우만 막는다. */
     private static boolean unitsOutOfOrder(RowOrigins origins, Row first, Row second) {
-        RowOrigins.Origin a = origins.of(first);
-        RowOrigins.Origin b = origins.of(second);
-        if (a.units().isEmpty() || b.units().isEmpty()) {
-            return false;
-        }
-        int late = a.whole().isEmpty() ? a.units().getFirst().id()
-                : Math.max(a.units().getFirst().id(), a.whole().getLast().id());
-        int early = b.whole().isEmpty() ? b.units().getLast().id()
-                : Math.min(b.units().getLast().id(), b.whole().getFirst().id());
-        return late > early;
+        return origins.of(first).latest() > origins.of(second).earliest();
     }
 
     static boolean canMerge(Row first, Row second) {
@@ -261,7 +285,7 @@ final class RowSplitMerge {
             flags = ReviewEdits.withFlag(flags, Flag.TEXT_UNSURE);
         }
         // 두 행의 절을 나중에도 찾을 수 있게 ID를 모두 남긴다(D-105).
-        String mergedId = first.id() + "+" + second.id();
+        String mergedId = ReviewEdits.nextRowId(project.rows(), new RowOrigins(rowsResult).mergedId(first, second));
         Row merged = new Row(mergedId, first.kind(), startMs, speakerId, ko, ja, List.copyOf(segUnion), flags);
 
         List<Row> nextRows = new ArrayList<>(project.rows().size() - 1);
@@ -314,8 +338,7 @@ final class RowSplitMerge {
         if (!new RowOrigins(rowsResult).of(row).exactUnits().isEmpty()) {
             return ReviewEdits.joinUnitKo(units);
         }
-        return segs.stream().flatMap(seg -> rowWords(project, seg, row, rowsResult).stream())
-                .map(w -> w.text().strip()).collect(Collectors.joining(" "));
+        return joinWords(segs.stream().flatMap(seg -> rowWords(project, seg, row, rowsResult).stream()).toList());
     }
 
     private static List<Unit> unitsForSegmentSubset(Row row, List<Integer> segSubset, RowsResult rowsResult) {
@@ -344,24 +367,28 @@ final class RowSplitMerge {
      * 다른 행이나 무시된 절의 시각을 가져오지 않게 하려는 것이다(D-040·D-105·절대 규칙 1).
      */
     private static List<Word> rowWords(Project project, SttSegment seg, Row row, RowsResult rowsResult) {
+        List<Unit> units = unitsForSegmentSubset(row, List.of(seg.id()), rowsResult);
+        List<Word> words = units.stream().flatMap(u -> unitKoWords(u).stream()).toList();
+        return inRowSpan(project, seg.id(), row, units, rowsResult, words.isEmpty() ? ReviewEdits.koWords(seg) : words);
+    }
+
+    private static List<Word> unitKoWords(Unit u) {
+        List<Word> words = "ko".equals(u.lang()) || u.ko() == null ? u.words() : u.ko().words();
+        return words.isEmpty() ? List.of(new Word(u.startMs(), u.endMs(), ReviewEdits.unitKoText(u))) : words;
+    }
+
+    private static String joinWords(List<Word> words) {
+        return words.stream().map(w -> w.text().strip()).collect(Collectors.joining(" "));
+    }
+
+    /** 행 시각부터, 이 절들을 나눠 가진 다음 행의 시각 전까지의 단어. */
+    private static List<Word> inRowSpan(
+            Project project, int segId, Row row, List<Unit> units, RowsResult rowsResult, List<Word> words) {
         RowOrigins origins = new RowOrigins(rowsResult);
-        List<Unit> units = origins.of(row).units().stream().filter(u -> u.segId() == seg.id()).toList();
-        List<Word> words = new ArrayList<>();
-        for (Unit u : units) {
-            List<Word> ws = "ko".equals(u.lang()) || u.ko() == null ? u.words() : u.ko().words();
-            if (ws.isEmpty()) {
-                words.add(new Word(u.startMs(), u.endMs(), ReviewEdits.unitKoText(u)));
-            } else {
-                words.addAll(ws);
-            }
-        }
-        if (words.isEmpty()) {
-            words = ReviewEdits.koWords(seg);
-        }
         long from = row.startMs() == null ? 0 : row.startMs();
         // 사이에 되살린 절처럼 이 행의 절이 아닌 행은 경계가 아니다.
         long until = project.rows().stream()
-                .filter(r -> r.startMs() != null && r.startMs() > from && r.segIds().contains(seg.id())
+                .filter(r -> r.startMs() != null && r.startMs() > from && r.segIds().contains(segId)
                         && (units.isEmpty() || !Collections.disjoint(origins.of(r).units(), units)))
                 .mapToLong(Row::startMs).min().orElse(Long.MAX_VALUE);
         return words.stream().filter(w -> w.startMs() >= from && w.startMs() < until).toList();

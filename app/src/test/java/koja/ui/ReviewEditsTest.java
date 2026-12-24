@@ -169,7 +169,7 @@ class ReviewEditsTest {
 
         // 복원한 ru2 행을 위 행(r2)과 병합해도 병합 ID(r2+ru2)가 단위를 추적해 숨긴 목록에 중복 노출되지 않는다.
         Project mergedWithRestored = RowSplitMerge.mergeRows(restored, 1);
-        assertEquals("r2+ru2", mergedWithRestored.rows().get(1).id());
+        assertEquals("r2.ru2", mergedWithRestored.rows().get(1).id());
         assertEquals(1, ReviewEdits.hiddenItems(mergedWithRestored, rowsResult).size());
 
         // 반대로 복원한 ru2가 앞 행이고 뒤 행과 병합돼도 ID가 ru2+r2로 바뀌어 단일 복구 행으로 오인되지 않는다.
@@ -178,7 +178,7 @@ class ReviewEditsTest {
                 List.of(restored.rows().get(2), base.rows().get(1), base.rows().get(2)),
                 base.ignoredSegIds(), base.glossary(), base.stages());
         Project mergedRuFirst = RowSplitMerge.mergeRows(ruFirst, 0);
-        assertEquals("ru2+r2", mergedRuFirst.rows().get(0).id());
+        assertEquals("ru2.r2", mergedRuFirst.rows().get(0).id());
         assertEquals(1, ReviewEdits.hiddenItems(mergedRuFirst, rowsResult).size());
         assertTrue(ReviewEdits.willLoseEditsOnHide(mergedRuFirst, 0, rowsResult));
 
@@ -298,7 +298,7 @@ class ReviewEditsTest {
         RowsResult rows = ReviewEdits.loadRowsResult(file, base).rows();
 
         Project merged = savedAndConsistent(RowSplitMerge.mergeRows(base, rowIndex(base, "r3"), rows), file);
-        int at = rowIndex(merged, "r3+r4");
+        int at = rowIndex(merged, "r3.r4");
         assertTrue(ReviewEdits.canHideRow(merged, at, rows));
         assertTrue(ReviewEdits.willLoseEditsOnHide(merged, at, rows));
 
@@ -1073,7 +1073,7 @@ class ReviewEditsTest {
 
         assertEquals(2, merged.rows().size());
         Row combined = merged.rows().get(1);
-        assertEquals("r2+r4", combined.id());
+        assertEquals("r2.r4", combined.id());
         assertEquals(RowKind.LINE, combined.kind());
         assertEquals(4_150L, combined.startMs());
         assertEquals("S1", combined.speakerId());
@@ -1140,14 +1140,17 @@ class ReviewEditsTest {
 
     /** 구간 2 = 절 1·2·3(단어 둘씩), 구간 4 = 절 4. 절 2만 무시됐고 r1 = 절 1, r2 = 절 3, r3 = 절 4. */
     private static RowsResult clauseRows() {
+        return clauseRows(List.of(new UnitRow("r1", RowKind.LINE, List.of(1), List.of()),
+                new UnitRow("r2", RowKind.LINE, List.of(3), List.of()), new UnitRow("r3", RowKind.LINE, List.of(4), List.of())), List.of(2));
+    }
+
+    private static RowsResult clauseRows(List<UnitRow> unitRows, List<Integer> ignoredUnitIds) {
         List<Unit> units = List.of(
                 new Unit(1, 2, 4_000, 4_300, "ko", "S1", "가 나", List.of(new Word(4_000, 4_100, "가"), new Word(4_200, 4_300, " 나")), null),
                 new Unit(2, 2, 4_400, 4_700, "ko", "S1", "다 라", List.of(new Word(4_400, 4_500, "다"), new Word(4_600, 4_700, " 라")), null),
                 new Unit(3, 2, 4_800, 5_100, "ko", "S1", "마 바", List.of(new Word(4_800, 4_900, "마"), new Word(5_000, 5_100, " 바")), null),
                 new Unit(4, 4, 11_000, 11_500, "ko", "S1", "사 아", List.of(new Word(11_100, 11_200, "사"), new Word(11_300, 11_500, " 아")), null));
-        return new RowsResult(StageStore.CURRENT_VERSION, "llm", VideoType.FREE, Map.of(), units,
-                List.of(new UnitRow("r1", RowKind.LINE, List.of(1), List.of()), new UnitRow("r2", RowKind.LINE, List.of(3), List.of()),
-                        new UnitRow("r3", RowKind.LINE, List.of(4), List.of())), List.of(2));
+        return new RowsResult(StageStore.CURRENT_VERSION, "llm", VideoType.FREE, Map.of(), units, unitRows, ignoredUnitIds);
     }
 
     private static Project clauseProject() {
@@ -1161,9 +1164,9 @@ class ReviewEditsTest {
     void mergedRowKeepsClauseOrderAroundRestoredClause() {
         RowsResult rows = clauseRows();
         Project merged = RowSplitMerge.mergeRows(clauseProject(), 0, rows);
-        assertEquals("r1+r2", merged.rows().getFirst().id());
+        assertEquals("r1.r2", merged.rows().getFirst().id());
         Project restored = ReviewEdits.restoreIgnoredUnit(merged, 2, rows);
-        assertEquals(List.of("r1+r2", "ru2", "r3"), restored.rows().stream().map(Row::id).toList());
+        assertEquals(List.of("r1.r2", "ru2", "r3"), restored.rows().stream().map(Row::id).toList());
         // 그대로 병합하면 `가 나 마 바 다 라`가 된다.
         assertEquals(RowSplitMerge.OUT_OF_ORDER_MERGE,
                 RowSplitMerge.mergeBlockedReason(restored.rows().get(0), restored.rows().get(1), rows));
@@ -1176,6 +1179,111 @@ class ReviewEditsTest {
         assertEquals("가 나 다 라 마 바", joined.rows().getFirst().ko());
         assertEquals(4_000L, joined.rows().getFirst().startMs());
         assertEquals(List.of(1, 3), ReviewEdits.hiddenItems(joined, rows).stream().map(HiddenItem::segId).toList());
+    }
+
+    /** 예전 버전은 병합한 행을 한 구간 안에서 나누면 ID 끝에만 `_1`·`_2`를 붙였다. */
+    @Test
+    void rowsSplitByOlderVersionCanBeMergedAgain() {
+        RowsResult rows = clauseRows(List.of(new UnitRow("r1", RowKind.LINE, List.of(1, 2), List.of()),
+                new UnitRow("r2", RowKind.LINE, List.of(4), List.of())), List.of(3));
+        Project saved = with(clauseProject(), List.of(
+                new Row("r1+ru3_1", RowKind.LINE, 4_000L, "S1", "가 나 다", null, List.of(2), List.of()),
+                new Row("r1+ru3_2", RowKind.LINE, 4_600L, "S1", "라 마 바", null, List.of(2), List.of()),
+                new Row("r2", RowKind.LINE, 11_100L, "S1", "사 아", null, List.of(4), List.of())));
+        assertNull(RowSplitMerge.mergeBlockedReason(saved.rows().get(0), saved.rows().get(1), rows));
+        Row merged = RowSplitMerge.mergeRows(saved, 0, rows).rows().getFirst();
+        assertEquals("가 나 다 라 마 바", merged.ko());
+        assertEquals(4_000L, merged.startMs());
+
+        // 조각이 여럿이면 짝지어 병합해도 ID가 겹치지 않는다. 겹치면 번역 단계가 거부한다.
+        Project pieces = with(saved, List.of(
+                new Row("r1+ru3_1_1", RowKind.LINE, 4_000L, "S1", "가", null, List.of(2), List.of()),
+                new Row("r1+ru3_1_2", RowKind.LINE, 4_200L, "S1", "나 다", null, List.of(2), List.of()),
+                new Row("r1+ru3_2_1", RowKind.LINE, 4_600L, "S1", "라", null, List.of(2), List.of()),
+                new Row("r1+ru3_2_2", RowKind.LINE, 4_800L, "S1", "마 바", null, List.of(2), List.of())));
+        Project pairs = RowSplitMerge.mergeRows(RowSplitMerge.mergeRows(pieces, 0, rows), 1, rows);
+        assertEquals(2, pairs.rows().stream().map(Row::id).distinct().count());
+        assertEquals(List.of("가 나 다", "라 마 바"), pairs.rows().stream().map(Row::ko).toList());
+    }
+
+    /** 예전 버전은 되살린 절이 든 병합 행에 다른 행을 또 병합하면 그 행을 ID에 남기지 않았다. */
+    @Test
+    void clauseMergedByOlderVersionCannotBeRestoredTwice() {
+        RowsResult rows = clauseRows();
+        Row all = new Row("r1+ru2", RowKind.LINE, 4_000L, "S1", "가 나 다 라 마 바", null, List.of(2), List.of());
+        Project saved = with(clauseProject(), List.of(all, clauseProject().rows().getLast()));
+        assertEquals(Arrays.asList(null, null), hiddenUnits(saved, rows));
+        assertThrows(IllegalArgumentException.class, () -> ReviewEdits.restoreIgnoredUnit(saved, 3, rows));
+
+        // 다시 나누면 양쪽이 자기 절만 갖고, 한쪽을 숨기면 그 절만 목록에 나온다.
+        Project split = RowSplitMerge.splitRow(saved, 0, 0, "가 나 다 라", "마 바", null, null, rows);
+        assertEquals(4_800L, split.rows().get(1).startMs());
+        assertEquals(Arrays.asList(null, 3, null), hiddenUnits(ReviewEdits.hideRow(split, 1, rows), rows));
+    }
+
+    @Test
+    void mergingRowFromOlderVersionKeepsOtherHiddenClauses() {
+        RowsResult rows = clauseRows(List.of(new UnitRow("r1", RowKind.LINE, List.of(1), List.of()),
+                new UnitRow("r2", RowKind.LINE, List.of(2), List.of()), new UnitRow("r3", RowKind.LINE, List.of(3), List.of()),
+                new UnitRow("r4", RowKind.LINE, List.of(4), List.of())), List.of());
+        Row old = new Row("r4+m", RowKind.LINE, 11_100L, "S1", "사 아", null, List.of(4), List.of());
+        Project saved = with(clauseProject(), List.of(
+                new Row("r1", RowKind.LINE, 4_000L, "S1", "가 나", null, List.of(2), List.of()),
+                new Row("r2", RowKind.LINE, 4_400L, "S1", "다 라", null, List.of(2), List.of()),
+                new Row("r3", RowKind.LINE, 4_800L, "S1", "마 바", null, List.of(2), List.of()), old));
+        Project hidden = ReviewEdits.hideRow(saved, 0, rows);
+        assertEquals(Arrays.asList(null, 1, null), hiddenUnits(hidden, rows));
+        assertEquals(Arrays.asList(null, 1, null), hiddenUnits(RowSplitMerge.mergeRows(hidden, 1, rows), rows));
+    }
+
+    /** 예전 버전은 구간 경계에서 나눈 행도 `_1`·`_2`만 붙여, ID가 다른 쪽 구간의 절까지 가리킨다. */
+    @Test
+    void mergingRowSplitByOlderVersionKeepsItsHiddenOtherHalf() {
+        RowsResult rows = clauseRows(List.of(new UnitRow("r1", RowKind.LINE, List.of(1), List.of()),
+                new UnitRow("r2", RowKind.LINE, List.of(2, 3, 4), List.of())), List.of());
+        Unit last = new Unit(5, 4, 11_600, 11_800, "ko", "S1", "자", List.of(new Word(11_600, 11_800, "자")), null);
+        List<Unit> units = new ArrayList<>(rows.units());
+        units.add(last);
+        RowsResult five = new RowsResult(rows.version(), rows.engine(), rows.videoType(), rows.speakerRoles(), units,
+                List.of(rows.rows().get(0), rows.rows().get(1), new UnitRow("r3", RowKind.LINE, List.of(5), List.of())), List.of());
+        Project saved = with(clauseProject(), List.of(
+                new Row("r1", RowKind.LINE, 4_000L, "S1", "가 나", null, List.of(2), List.of()),
+                new Row("r2_1", RowKind.LINE, 4_400L, "S1", "다 라 마 바", null, List.of(2), List.of()),
+                new Row("r2_2", RowKind.LINE, 11_100L, "S1", "사 아", null, List.of(4), List.of()),
+                new Row("r3", RowKind.LINE, 11_600L, "S1", "자", null, List.of(4), List.of())));
+        Project hidden = ReviewEdits.hideRow(saved, 2, five);
+        assertEquals(Arrays.asList(null, null, 4), hiddenUnits(hidden, five));
+        assertEquals(Arrays.asList(null, null, 4), hiddenUnits(RowSplitMerge.mergeRows(hidden, 1, five), five));
+    }
+
+    @Test
+    void splitRowKeepsClauseOrderAroundRestoredClause() {
+        RowsResult base = clauseRows();
+        List<Unit> units = new ArrayList<>(base.units());
+        units.set(0, new Unit(1, 2, 4_000, 4_100, "ko", "S1", "가", List.of(new Word(4_000, 4_100, "가")), null));
+        RowsResult rows = new RowsResult(base.version(), base.engine(), base.videoType(), base.speakerRoles(), units,
+                base.rows(), base.ignoredUnitIds());
+        List<Row> start = new ArrayList<>(clauseProject().rows());
+        start.set(0, new Row("r1", RowKind.LINE, 4_000L, "S1", "가", null, List.of(2), List.of()));
+        Project merged = RowSplitMerge.mergeRows(with(clauseProject(), start), 0, rows);
+
+        // 기본 초안 `가 마` / `바`는 절 3을 둘로 가른다. 되살린 절 2는 앞 행의 `마`보다 앞이라 붙일 수 없다.
+        SplitPlan plan = RowSplitMerge.defaultSplitPlan(merged, 0, rows);
+        assertEquals(List.of("가 마", "바"), List.of(plan.firstKo(), plan.secondKo()));
+        Project split = RowSplitMerge.splitRow(merged, 0, 0, plan.firstKo(), plan.secondKo(), null, null, rows);
+        assertTrue(RowSplitMerge.canMerge(split.rows().get(0), split.rows().get(1), rows));
+        Project restored = ReviewEdits.restoreIgnoredUnit(split, 2, rows);
+        assertEquals(List.of("가 마", "다 라", "바"), restored.rows().subList(0, 3).stream().map(Row::ko).toList());
+        assertEquals(RowSplitMerge.OUT_OF_ORDER_MERGE,
+                RowSplitMerge.mergeBlockedReason(restored.rows().get(0), restored.rows().get(1), rows));
+
+        // 앞 행을 절 경계에서 다시 나누면 순서대로 모두 병합된다.
+        Project again = RowSplitMerge.splitRow(split, 0, 0, "가", "마", null, null, rows);
+        Project joined = ReviewEdits.restoreIgnoredUnit(again, 2, rows);
+        for (int i = 0; i < 3; i++) {
+            joined = RowSplitMerge.mergeRows(joined, 0, rows);
+        }
+        assertEquals("가 다 라 마 바", joined.rows().getFirst().ko());
     }
 
     @Test
@@ -1247,7 +1355,7 @@ class ReviewEditsTest {
         Project merged = RowSplitMerge.mergeRows(twoQuestions, 0);
         assertEquals(1, merged.rows().size());
         Row q = merged.rows().get(0);
-        assertEquals("q1+q2", q.id());
+        assertEquals("q1.q2", q.id());
         assertEquals(RowKind.QUESTION_JA, q.kind());
         assertNull(q.startMs());
         assertNull(q.speakerId());
