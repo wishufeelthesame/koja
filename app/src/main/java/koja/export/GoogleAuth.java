@@ -22,8 +22,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * 구글 OAuth Desktop 로그인(루프백 + PKCE, D-009). 리프레시 토큰만 OS 보관소에 두고(D-056),
- * 액세스 토큰은 메모리에만 둔다. 토큰 값은 로그·예외 메시지에 넣지 않는다.
+ * 구글 OAuth Desktop 로그인(루프백 + PKCE, D-009). 리프레시 토큰과 앱에서 입력한 클라이언트는
+ * OS 보관소에 두고(D-056·D-092), 액세스 토큰은 메모리에만 둔다. 토큰 값은 로그·예외 메시지에 넣지 않는다.
  */
 public final class GoogleAuth {
     public static final String SCOPE = "https://www.googleapis.com/auth/drive.file";
