@@ -6,6 +6,7 @@ PR마다 `Unreleased`에 한 줄씩 추가한다. 릴리스할 때 `Unreleased`�
 ## Unreleased
 
 ### 추가
+- 5단계 구조화 회귀 테스트: 기호뿐인 단위의 새 행 표시, 겹친 단어의 한국어 후보 경계, 화자 미배정 질문, 한국어 후보가 빈 행의 시작 시각. 동작은 그대로다(D-111)
 - 맥 설치·첫 실행 안내(`README.md`: 임시 서명 Gatekeeper 차단 시 시스템 설정 "그래도 열기"·`xattr` 해제 방법, 번들 `llama-server` 기준 최소 macOS 13.3 이상 명시)와 이번 목표 워커 추가 결정(D-097)
 - Google 시트 내보내기(D-090~D-093): 파일 → Google 시트로 내보내기…(Ctrl/Cmd+E, `koja.ui.ExportDialog`)에서 영상 정보·드라이브 폴더·OAuth 클라이언트를 받아 로그인 → 새 시트 만들기 → 내용 쓰기. 배치·서식·검수 표시(`koja.export.SheetLayout`), Drive·Sheets 호출과 실패·취소 때 만든 시트 삭제(`SheetsExporter`), 클라이언트 OS 보관소 저장·만료된 로그인 이어 하기(`GoogleAuth.authorize`). 실제 구글 계정 확인은 남음
 - 처리 창(`koja.ui.PipelineDialog`) 7단계 번역·설정 용어집 연결(D-080·D-081·D-087): 구조화와 같은 `Opener<LlmClient>`로 `llama-server` 세션을 이어 써 한국어 행(`LINE`·`QUESTION_KO`)의 빈 `ja`를 채우고, 설정(`AppSettings`)의 LLM 모델·용어집(`LocalEngines.glossaryDir()`)을 번역 단계에 반영(`Pipeline.run` 설정 용어집 오버로드, 번역 전 용어집 사전 검증·번역 단독 이어 하기 LLM 필요 판정·가져오기 `translation.json` 덮어쓰기 방지, `ProjectLock` + `ProjectStore` SHA-256 지문으로 검수 저장과 파이프라인 저장 간 충돌 감지 포함)
@@ -55,6 +56,7 @@ PR마다 `Unreleased`에 한 줄씩 추가한다. 릴리스할 때 `Unreleased`�
 - 설치파일에 `llama-server`(`b12655`) 번들·CI·jpackage 연결 및 윈도우 공유 `cuda/` 통합(`scripts/bundle_llama.sh`, `koja.runtime.LlamaServer`, `app/build.gradle.kts`, `.github/workflows/build.yml`): `bundle_llama.sh` 2인자(`OUT`, `CUDA_OUT`) 구조로 윈도우 CUDA 런타임 DLL 중복 제거 및 기존 `cuda/` 재사용, `LlamaServer.processEnvironment`의 윈도우 형제 `cuda/` 대소문자 보존 `PATH` 전치, CI 캐시 분리 및 `.dmg`/`.msi` 안 `llama/llama-server`·고지 검사 추가(D-069). 통합 `.msi` 윈도우 일괄 실기 확인 일정 기록(D-068)
 
 ### 변경
+- 5단계 구조화 프롬프트: 통역사의 통역을 한국인 인터뷰(`INTERVIEW_KO`)와 혼합형(`MIXED`)의 자유 발언 구간에서도 무시 목록에 넣게 하는 문구 추가. 모델 실측 전이고 혼합형 문구는 사용자 확인 전(D-112)
 - PR #39부터 병합 전 리뷰도 Codex가 맡는 결정 기록(D-101)
 - 검수 표에서 번역이 필요한데 `ja`가 빈 행을 일본어 칸 배경색과 플래그 열 `번역 확인`으로 표시(`koja.ui.ReviewCells`, D-094). `project.json`에 플래그를 저장하지 않고 화면에서 계산해 셀을 채우면 사라지고 지우면 다시 생김
 - 2·3차 재리뷰는 직전 리뷰 대상 커밋 이후 수정분만 보고(`review-base/<PR번호>` 브랜치를 `--base`로), 리뷰 중에는 `develop`을 병합하지 않음(D-086)

@@ -132,6 +132,18 @@ class ClauseSplitterTest {
     }
 
     @Test
+    void overlappingWordKeepsEarlierSpeakersCandidateInItsPiece() {
+        // 화자는 9.5초에 바뀌는데 둘째 조각의 1차 단어가 8초에 시작한다. 8.5초의 후보 단어는 앞 화자의 말이다.
+        KoCandidate ko = new KoCandidate("앞말 끝말 답변", List.of(new Word(0, 1_000, "앞말"), new Word(8_500, 9_000, " 끝말"),
+                new Word(12_000, 12_800, " 답변")));
+        SttSegment s = new SttSegment(1, 0, 15_000, "あ い", "ja", null,
+                List.of(new Word(0, 14_000, "あ"), new Word(8_000, 13_000, " い")), ko);
+        List<Unit> units = ClauseSplitter.split(List.of(s), List.of(new Turn(0, 9_500, "S1"), new Turn(9_500, 15_000, "S2")));
+        assertEquals(List.of("S1", "S2"), units.stream().map(Unit::speakerId).toList());
+        assertEquals(List.of("앞말 끝말", "답변"), units.stream().map(u -> u.ko().text()).toList());
+    }
+
+    @Test
     void keepsSegmentWholeWhenCandidateOrderWouldFlip() {
         KoCandidate ko = new KoCandidate("처음 다음", List.of(new Word(5_000, 5_400, "처음"), new Word(100, 400, " 다음")));
         SttSegment s = new SttSegment(1, 0, 7_000, "あ う", "ja", null,
