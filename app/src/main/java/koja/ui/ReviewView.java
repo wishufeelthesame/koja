@@ -41,6 +41,7 @@ import koja.core.Project.VideoType;
 import koja.core.ProjectFiles;
 import koja.core.StageStore.RowsResult;
 import koja.core.Timecode;
+import koja.core.TranslationValidator;
 import koja.ui.ReviewEdits.HiddenItem;
 import koja.ui.ReviewEdits.RowsLoadResult;
 
@@ -451,7 +452,7 @@ final class ReviewView extends SplitPane {
     }
 
     private TableColumn<Row, String> flagColumn() {
-        TableColumn<Row, String> col = column("플래그", 150, r -> ReviewCells.formatFlags(r.flags()));
+        TableColumn<Row, String> col = column("플래그", 210, ReviewCells::formatFlags);
         col.setCellFactory(c -> new TableCell<>() {
             @Override
             protected void updateItem(String item, boolean empty) {
@@ -463,7 +464,8 @@ final class ReviewView extends SplitPane {
                 }
                 setText(item);
                 Row rowItem = getTableRow() == null ? null : getTableRow().getItem();
-                if (rowItem != null && rowItem.flags().contains(Flag.TEXT_UNSURE)) {
+                if (rowItem != null && (rowItem.flags().contains(Flag.TEXT_UNSURE)
+                        || TranslationValidator.needsTranslation(rowItem))) {
                     setStyle("-fx-text-fill: #C62828; -fx-font-weight: bold;");
                 } else {
                     setStyle("-fx-text-fill: #E65100; -fx-font-weight: bold;");
