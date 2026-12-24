@@ -5,15 +5,18 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.DoubleConsumer;
 import koja.core.Project;
 import koja.core.Project.Speaker;
@@ -739,6 +742,231 @@ class PipelineTest {
         assertEquals(List.of(), t.rows());
     }
 
+    static final Pipeline.Opener<Transcriber> NO_STT = () -> { throw new AssertionError("STT"); };
+    static final Pipeline.Opener<Diarizer> NO_DIAR = () -> { throw new AssertionError("화자 구분"); };
+
+    /** 구조화까지 끝낸 프로젝트의 행을 번역 안 된 n행으로 바꾼다. */
+    Path structuredWithLines(int n) throws Exception {
+        Path file = newProject(List.of());
+        Project p = Pipeline.run(file, FakeStt::new, FakeDiar::new, this::fakeLlm, (s, f) -> {});
+        ProjectStore.save(withRows(p, TranslatorTest.lines(n)), file);
+        log.clear();
+        return file;
+    }
+
+    /** 번역 요청 직전에 before를 부른다(요청 순번은 1부터). */
+    Pipeline.Opener<LlmClient> mt(List<List<String>> asked, BeforeRequest before) {
+        return () -> new TranslatorTest.FakeLlm() {
+            @Override
+            public Response complete(Request request) throws IOException {
+                asked.add(TranslatorTest.ids(request));
+                before.run(asked.size());
+                return super.complete(request);
+            }
+        };
+    }
+
+    interface BeforeRequest {
+        void run(int n) throws IOException;
+    }
+
+    static List<String> ja(Project p) {
+        return p.rows().stream().map(Project.Row::ja).toList();
+    }
+
+    @Test
+    void cancelledTranslationKeepsFinishedBatchesAndResumesWithTheRest() throws Exception {
+        Path file = structuredWithLines(20);
+        List<List<String>> asked = new ArrayList<>();
+        // 셋째 묶음을 묻는 도중 취소한다.
+        Pipeline.Opener<LlmClient> cancelling = mt(asked, n -> {
+            if (n == 3) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        assertThrows(InterruptedException.class,
+                () -> Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, cancelling, "valorant", null, (s, f) -> {}));
+
+        Project saved = ProjectStore.load(file);
+        assertEquals(16, ja(saved).stream().filter(java.util.Objects::nonNull).count());
+        assertNull(saved.rows().get(16).ja());
+        // 완료로 보지 않고, 끝까지 번역했을 때만 쓰는 translation.json도 없다. 쓴 용어집은 남는다.
+        assertTrue(Pipeline.pending(file, saved, Pipeline.TRANSLATE));
+        assertFalse(Files.exists(file.resolveSibling(ProjectFiles.TRANSLATION)));
+        assertEquals("valorant", saved.glossary());
+
+        // 멈춘 사이 사람이 번역 하나를 고쳤다. 이어 하면 남은 행만 묻고 고친 번역은 그대로다.
+        List<Project.Row> edited = new ArrayList<>(saved.rows());
+        edited.set(3, withJa(edited.get(3), "人が直した訳"));
+        ProjectStore.save(withRows(saved, edited), file);
+        asked.clear();
+        Project done = Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, mt(asked, n -> {}), "valorant", null, (s, f) -> {});
+
+        assertEquals(List.of(List.of("r17", "r18", "r19", "r20")), asked);
+        assertEquals("人が直した訳", done.rows().get(3).ja());
+        assertEquals("訳r20", done.rows().get(19).ja());
+        assertFalse(Pipeline.pending(file, done, Pipeline.TRANSLATE));
+        assertEquals(done, ProjectStore.load(file));
+    }
+
+    @Test
+    void failedTranslationKeepsFinishedBatches() throws Exception {
+        Path file = structuredWithLines(10);
+
+        assertThrows(IOException.class, () -> Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, mt(new ArrayList<>(), n -> {
+            if (n == 2) {
+                throw new IOException("서버 종료");
+            }
+        }), "valorant", null, (s, f) -> {}));
+
+        assertEquals(8, ja(ProjectStore.load(file)).stream().filter(java.util.Objects::nonNull).count());
+    }
+
+    @Test
+    void lockedProjectFileBetweenBatchesDoesNotStopTranslation() throws Exception {
+        Path file = structuredWithLines(20);
+        Path dir = file.getParent();
+        // 윈도우의 파일 잠김 대신 폴더 쓰기 권한을 잠깐 뺏는다.
+        assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
+
+        Project p = Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, mt(new ArrayList<>(), n -> {
+            if (n == 1) {
+                Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-xr-xr-x"));
+            } else if (n == 2) {
+                Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
+                assertNull(ProjectStore.load(file).rows().getFirst().ja());
+            }
+        }), "valorant", null, (s, f) -> {});
+
+        assertEquals("訳r1", p.rows().getFirst().ja());
+        assertEquals("訳r20", p.rows().getLast().ja());
+        assertEquals(p, ProjectStore.load(file));
+    }
+
+    @Test
+    void reviewSaveBetweenBatchesRaisesConflictAndSurvives() throws Exception {
+        Path file = structuredWithLines(20);
+
+        assertThrows(ProjectStore.ConflictException.class, () -> Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM,
+                mt(new ArrayList<>(), n -> {
+                    if (n == 2) {
+                        // 다른 창이 첫 묶음까지 저장된 파일을 열어 고쳤다.
+                        ProjectStore.Loaded b = ProjectStore.loadWithStamp(file);
+                        List<Project.Row> rows = new ArrayList<>(b.project().rows());
+                        rows.set(19, withJa(rows.get(19), "手動翻訳"));
+                        ProjectStore.saveIfUnchanged(withRows(b.project(), rows), file, b.sha256());
+                    }
+                }), "valorant", null, (s, f) -> {}));
+
+        Project onDisk = ProjectStore.load(file);
+        assertEquals("訳r8", onDisk.rows().get(7).ja());
+        assertNull(onDisk.rows().get(8).ja());
+        assertEquals("手動翻訳", onDisk.rows().get(19).ja());
+        assertFalse(Files.exists(file.resolveSibling(ProjectFiles.TRANSLATION)));
+    }
+
+    @Test
+    void redoTranslateFillsOnlyBlankRows() throws Exception {
+        Path file = structuredWithLines(6);
+        Project done = Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, mt(new ArrayList<>(), n -> {}), "valorant", null,
+                (s, f) -> {});
+        List<Project.Row> rows = new ArrayList<>(done.rows());
+        rows.set(1, withJa(rows.get(1), ""));
+        rows.set(2, withJa(rows.get(2), "人が直した訳"));
+        rows.set(4, withJa(rows.get(4), null));
+        ProjectStore.save(withRows(done, rows), file);
+
+        // 확인을 받지 않았으면 빈 행이 있어도 다시 돌리지 않는다.
+        Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, NO_LLM, "valorant", null, (s, f) -> {});
+        assertEquals(rows, ProjectStore.load(file).rows());
+
+        List<List<String>> asked = new ArrayList<>();
+        Project again = Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, mt(asked, n -> {}), "valorant", null, null,
+                Set.of(Pipeline.TRANSLATE), (s, f) -> {});
+
+        assertEquals(List.of(List.of("r2"), List.of("r5")), asked);
+        for (int i = 0; i < rows.size(); i++) {
+            assertEquals(i == 1 || i == 4 ? withJa(rows.get(i), "訳r" + (i + 1)) : rows.get(i), again.rows().get(i));
+        }
+        assertFalse(Pipeline.pending(file, again, Pipeline.TRANSLATE));
+        assertEquals(again, ProjectStore.load(file));
+    }
+
+    @Test
+    void redoRowsReplacesBrokenRowsJsonOnlyWhenNewRowsAreReady() throws Exception {
+        Path file = newProject(List.of());
+        Pipeline.run(file, FakeStt::new, FakeDiar::new, this::fakeLlm, (s, f) -> {});
+        Path rowsFile = file.resolveSibling(ProjectFiles.ROWS);
+        Files.writeString(rowsFile, "{corrupt", StandardCharsets.UTF_8);
+        Project before = ProjectStore.load(file);
+
+        // 구조화를 시작하지 못하면 옛 파일과 행이 그대로 남아 다음 실행에서 다시 물을 수 있다.
+        Pipeline.Opener<LlmClient> failing = () -> { throw new IOException("서버 시작 실패"); };
+        assertThrows(IOException.class, () -> Pipeline.run(file, NO_STT, NO_DIAR, failing, failing, null, null, null,
+                Set.of(Pipeline.ROWS), (s, f) -> {}));
+        assertEquals("{corrupt", Files.readString(rowsFile, StandardCharsets.UTF_8));
+        assertEquals(before, ProjectStore.load(file));
+
+        Pipeline.Opener<LlmClient> shared = this::fakeSharedLlm;
+        Project p = Pipeline.run(file, NO_STT, NO_DIAR, shared, shared, null, null, null, Set.of(Pipeline.ROWS),
+                (s, f) -> {});
+        assertEquals(2, StageStore.loadRows(rowsFile).rows().size());
+        assertEquals(List.of("訳r1", "訳r2"), ja(p));
+    }
+
+    @Test
+    void reviewSaveDuringDiarizationLeavesOldDiarJson() throws Exception {
+        Path file = newProject(List.of());
+        Pipeline.run(file, FakeStt::new, FakeDiar::new, this::fakeLlm, (s, f) -> {});
+        Path diarFile = file.resolveSibling(ProjectFiles.DIAR);
+        // 화자 구분 완료 표시만 지워 다시 돌게 한다.
+        Project p = ProjectStore.load(file);
+        Map<String, Project.Stage> stages = new java.util.HashMap<>(p.stages());
+        stages.remove(Pipeline.DIAR);
+        ProjectStore.save(new Project(p.version(), p.source(), p.meta(), p.videoType(), p.speakers(), p.sttSegments(),
+                p.rows(), p.ignoredSegIds(), p.glossary(), stages), file);
+        String old = Files.readString(diarFile, StandardCharsets.UTF_8);
+        Pipeline.Opener<Diarizer> racing = () -> new FakeDiar() {
+            @Override
+            public DiarResult diarize(Path audio, DoubleConsumer progress) throws IOException {
+                ProjectStore.Loaded b = ProjectStore.loadWithStamp(file);
+                List<Project.Row> rows = new ArrayList<>(b.project().rows());
+                rows.set(0, withJa(rows.get(0), "手動翻訳"));
+                ProjectStore.saveIfUnchanged(withRows(b.project(), rows), file, b.sha256());
+                return new DiarResult(1, "other-diar", List.of(new Turn(0, 9_500, "0")));
+            }
+        };
+
+        assertThrows(ProjectStore.ConflictException.class,
+                () -> Pipeline.run(file, NO_STT, racing, NO_LLM, (s, f) -> {}));
+
+        assertEquals(old, Files.readString(diarFile, StandardCharsets.UTF_8));
+        assertEquals("手動翻訳", ProjectStore.load(file).rows().getFirst().ja());
+    }
+
+    @Test
+    void diarizationResultAndResetSpeakersAreSavedTogetherWithoutOldRows() throws Exception {
+        Path file = newProject(List.of(new Speaker("S1", "선수A", true)));
+        List<Project> whileOpening = new ArrayList<>();
+
+        assertThrows(IOException.class, () -> Pipeline.run(file, FakeStt::new, FakeDiar::new, () -> {
+            whileOpening.add(ProjectStore.load(file));
+            throw new IOException("서버 시작 실패");
+        }, (s, f) -> {}));
+
+        Project saved = whileOpening.getFirst();
+        assertTrue(saved.stages().get(Pipeline.DIAR).done());
+        assertEquals("화자 미확인 1", saved.speakers().getFirst().name());
+        assertEquals(List.of("S1", "S2"), saved.sttSegments().stream().map(SttSegment::speakerId).limit(2).toList());
+        assertEquals(List.of(), saved.rows());
+        assertTrue(Files.exists(file.resolveSibling(ProjectFiles.DIAR)));
+    }
+
+    static Project.Row withJa(Project.Row r, String ja) {
+        return new Project.Row(r.id(), r.kind(), r.startMs(), r.speakerId(), r.ko(), ja, r.segIds(), r.flags());
+    }
+
     @Test
     void externalReviewSaveDuringTranslationRaisesConflictWithoutOverwriting() throws Exception {
         Path file = newProject(List.of());
@@ -835,7 +1063,7 @@ class PipelineTest {
 
         assertThrows(ProjectStore.ConflictException.class, () -> Pipeline.run(file,
                 FakeStt::new, FakeDiar::new, this::fakeSharedLlm, this::fakeSharedLlm,
-                "valorant", null, approved.sha256(), (s, f) -> {}));
+                "valorant", null, approved.sha256(), Set.of(), (s, f) -> {}));
 
         assertEquals(List.of(), log);
         assertEquals("承認後の編集", ProjectStore.load(file).rows().get(0).ja());
