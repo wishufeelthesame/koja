@@ -251,6 +251,11 @@ final class ReviewView extends SplitPane {
         player.dispose();
     }
 
+    /** 내보내기 창에서 고친 영상 정보. 다른 편집처럼 저장(Ctrl/Cmd+S)해야 파일에 남는다. */
+    void editMeta(Project.Meta meta) {
+        applyEdit(ReviewEdits.setMeta(project, meta), selectedRowIndex());
+    }
+
     private void applyEdit(Project next, int selectIndex) {
         if (next == project || Objects.equals(next, project)) {
             return;

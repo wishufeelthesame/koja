@@ -18,6 +18,7 @@ import java.util.stream.Collectors;
 import koja.core.Project;
 import koja.core.Project.Flag;
 import koja.core.Project.KoCandidate;
+import koja.core.Project.Meta;
 import koja.core.Project.Row;
 import koja.core.Project.RowKind;
 import koja.core.Project.Speaker;
@@ -69,6 +70,26 @@ final class ReviewEdits {
     static Project setVideoType(Project project, VideoType videoType) {
         Objects.requireNonNull(project, "project");
         return copy(project, videoType, project.speakers(), project.rows(), project.ignoredSegIds());
+    }
+
+    /** 앞뒤 공백·빈 출연자만 다른 입력은 변경으로 보지 않고 그대로 돌려준다(D-093). */
+    static Project setMeta(Project project, Meta meta) {
+        Objects.requireNonNull(project, "project");
+        Meta next = normalized(meta);
+        if (next.equals(normalized(project.meta()))) {
+            return project;
+        }
+        return new Project(project.version(), project.source(), next, project.videoType(), project.speakers(),
+                project.sttSegments(), project.rows(), project.ignoredSegIds(), project.glossary(), project.stages());
+    }
+
+    static Meta normalized(Meta meta) {
+        if (meta == null) {
+            return new Meta("", "", List.of());
+        }
+        return new Meta(meta.title() == null ? "" : meta.title().strip(), meta.topic() == null ? "" : meta.topic().strip(),
+                meta.participants() == null ? List.of() : meta.participants().stream()
+                        .filter(p -> p != null && !p.isBlank()).map(String::strip).toList());
     }
 
     static Project setRowKo(Project project, int rowIndex, String ko) {

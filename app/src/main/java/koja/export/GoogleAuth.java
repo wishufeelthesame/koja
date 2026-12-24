@@ -22,12 +22,14 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * 구글 OAuth Desktop 로그인(루프백 + PKCE, D-009). 리프레시 토큰만 OS 보관소에 두고(D-056),
- * 액세스 토큰은 메모리에만 둔다. 토큰 값은 로그·예외 메시지에 넣지 않는다.
+ * 구글 OAuth Desktop 로그인(루프백 + PKCE, D-009). 리프레시 토큰과 앱에서 입력한 클라이언트는
+ * OS 보관소에 두고(D-056·D-092), 액세스 토큰은 메모리에만 둔다. 토큰 값은 로그·예외 메시지에 넣지 않는다.
  */
 public final class GoogleAuth {
     public static final String SCOPE = "https://www.googleapis.com/auth/drive.file";
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
+    static final String CLIENT_ID_KEY = "google-client-id";
+    static final String CLIENT_SECRET_KEY = "google-client-secret";
 
     /**
      * OAuth 클라이언트(D-058). 데스크톱 클라이언트의 secret은 배포물에 들어가 비밀이 아니지만 저장소에는 두지 않는다.
@@ -46,6 +48,39 @@ public final class GoogleAuth {
                 v = System.getProperty(property);
             }
             return v == null || v.isBlank() ? null : v.strip();
+        }
+
+        /** 앱에서 입력받아 OS 보관소에 둔 클라이언트(D-092). */
+        public static Optional<Client> saved(SecretStore secrets) throws IOException {
+            Optional<String> id = secrets.get(CLIENT_ID_KEY);
+            Optional<String> secret = id.isEmpty() ? Optional.empty() : secrets.get(CLIENT_SECRET_KEY);
+            return secret.isEmpty() ? Optional.empty() : Optional.of(new Client(id.get(), secret.get()));
+        }
+
+        /** 사용자 입력. 맥 보관소가 출력 가능한 ASCII만 받으므로 로그인 전에 거른다. */
+        public static Client entered(String id, String secret) {
+            return new Client(checkEntered("클라이언트 ID", id), checkEntered("클라이언트 시크릿", secret));
+        }
+
+        private static String checkEntered(String label, String value) {
+            String v = value == null ? "" : value.strip();
+            if (v.isEmpty()) {
+                throw new IllegalArgumentException(label + " 칸이 비었습니다.");
+            }
+            if (v.chars().anyMatch(c -> c < 0x20 || c > 0x7e)) {
+                throw new IllegalArgumentException(label + " 칸에 쓸 수 없는 문자가 있습니다. 영문·숫자·기호만 입력하세요.");
+            }
+            return v;
+        }
+
+        public static void forgetSaved(SecretStore secrets) throws IOException {
+            secrets.delete(CLIENT_ID_KEY);
+            secrets.delete(CLIENT_SECRET_KEY);
+        }
+
+        private void save(SecretStore secrets) throws IOException {
+            secrets.put(CLIENT_ID_KEY, id);
+            secrets.put(CLIENT_SECRET_KEY, secret);
         }
     }
 
@@ -75,6 +110,31 @@ public final class GoogleAuth {
 
     public boolean signedIn() throws IOException {
         return secrets.get(refreshKey).isPresent();
+    }
+
+    /**
+     * 로그인돼 있으면 저장된 토큰으로, 아니면 브라우저 로그인으로 액세스 토큰을 받는다.
+     * saveClient면 토큰을 받은 뒤에만 클라이언트를 저장한다. 먼저 저장하면 틀린 ID를 되돌릴 수 없다(D-092).
+     */
+    public synchronized String authorize(Consumer<URI> openBrowser, Duration timeout, boolean saveClient)
+            throws IOException, InterruptedException {
+        String token = null;
+        if (signedIn()) {
+            try {
+                token = accessToken();
+            } catch (TokenException e) {
+                if (!"invalid_grant".equals(e.error)) {
+                    throw e;
+                }
+            }
+        }
+        if (token == null) {
+            token = signIn(openBrowser, timeout);
+        }
+        if (saveClient) {
+            client.save(secrets);
+        }
+        return token;
     }
 
     /** 브라우저로 로그인하고 액세스 토큰을 돌려준다. {@code openBrowser}는 UI가 기본 브라우저로 연다. */
