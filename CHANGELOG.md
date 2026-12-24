@@ -55,6 +55,7 @@ PR마다 `Unreleased`에 한 줄씩 추가한다. 릴리스할 때 `Unreleased`�
 - 설치파일에 `llama-server`(`b12655`) 번들·CI·jpackage 연결 및 윈도우 공유 `cuda/` 통합(`scripts/bundle_llama.sh`, `koja.runtime.LlamaServer`, `app/build.gradle.kts`, `.github/workflows/build.yml`): `bundle_llama.sh` 2인자(`OUT`, `CUDA_OUT`) 구조로 윈도우 CUDA 런타임 DLL 중복 제거 및 기존 `cuda/` 재사용, `LlamaServer.processEnvironment`의 윈도우 형제 `cuda/` 대소문자 보존 `PATH` 전치, CI 캐시 분리 및 `.dmg`/`.msi` 안 `llama/llama-server`·고지 검사 추가(D-069). 통합 `.msi` 윈도우 일괄 실기 확인 일정 기록(D-068)
 
 ### 변경
+- 5단계 구조화 프롬프트: 통역사의 통역을 한국인 인터뷰(`INTERVIEW_KO`)와 혼합형(`MIXED`)의 자유 발언 구간에서도 무시 목록에 넣게 하는 문구 추가. 모델 실측 전이고 혼합형 문구는 사용자 확인 전(D-112)
 - PR #39부터 병합 전 리뷰도 Codex가 맡는 결정 기록(D-101)
 - 검수 표에서 번역이 필요한데 `ja`가 빈 행을 일본어 칸 배경색과 플래그 열 `번역 확인`으로 표시(`koja.ui.ReviewCells`, D-094). `project.json`에 플래그를 저장하지 않고 화면에서 계산해 셀을 채우면 사라지고 지우면 다시 생김
 - 2·3차 재리뷰는 직전 리뷰 대상 커밋 이후 수정분만 보고(`review-base/<PR번호>` 브랜치를 `--base`로), 리뷰 중에는 `develop`을 병합하지 않음(D-086)
