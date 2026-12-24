@@ -132,7 +132,8 @@ class TranslatorTest {
 
         Translator.Result r = Translator.run(llm, rows, SPEAKERS, Glossary.EMPTY, f -> {});
 
-        assertEquals(2 + 3, llm.requests.size());
+        // 묶음 2번 + 하나씩 3번 + 불량인 r2만 문맥 없이 1번.
+        assertEquals(2 + 3 + 1, llm.requests.size());
         String retry = llm.requests.get(1).messages().getLast().content();
         assertTrue(retry.contains("빠진 id [r2, r3]"));
         assertEquals(new Translator.Stats(1, 0, 1, 1, 1), r.stats());
@@ -152,9 +153,9 @@ class TranslatorTest {
 
         Translator.Result r = Translator.run(llm, lines(4), SPEAKERS, Glossary.EMPTY, f -> {});
 
-        // 묶음 2회 + r2·r3만 하나씩. 통과한 r1·r4는 다시 묻지 않는다.
+        // 묶음 2회 + r2·r3만 하나씩, 끝까지 불량인 r3은 문맥 없이 한 번 더. 통과한 r1·r4는 다시 묻지 않는다.
         assertEquals(List.of(List.of("r1", "r2", "r3", "r4"), List.of("r1", "r2", "r3", "r4"), List.of("r2"),
-                List.of("r3")), llm.requests.stream().map(TranslatorTest::ids).toList());
+                List.of("r3"), List.of("r3")), llm.requests.stream().map(TranslatorTest::ids).toList());
         String retry = llm.requests.get(1).messages().getLast().content();
         assertTrue(retry.contains("r2") && retry.contains("한글") && retry.contains("r3"));
         assertEquals(new Translator.Stats(1, 0, 1, 1, 1), r.stats());
@@ -163,6 +164,52 @@ class TranslatorTest {
         assertNull(r.rows().get(2).ja());
         assertEquals("訳r4", r.rows().get(3).ja());
         assertFalse(r.translations().containsKey("r3"));
+    }
+
+    @Test
+    void badSingleRowIsAskedAgainWithoutContext() throws Exception {
+        // 앞 문맥이 있으면 r2를 한글로 돌려주고, 문맥이 없으면 번역한다.
+        FakeLlm llm = new FakeLlm() {
+            @Override
+            public Response complete(Request request) throws IOException {
+                Response r = super.complete(request);
+                return ids(request).size() > 1 || user(request).contains("直前の文脈")
+                        ? new Response(r.content().replace("訳r2", "발언2"), null, "stop") : r;
+            }
+        };
+
+        Translator.Result r = Translator.run(llm, lines(2), SPEAKERS, Glossary.EMPTY, f -> {});
+
+        // 묶음 2번 → r2 문맥 포함 → r2 문맥 없이.
+        assertEquals(List.of(List.of("r1", "r2"), List.of("r1", "r2"), List.of("r2"), List.of("r2")),
+                llm.requests.stream().map(TranslatorTest::ids).toList());
+        assertTrue(user(llm.requests.get(2)).contains("直前の文脈"));
+        assertFalse(user(llm.requests.getLast()).contains("直前の文脈"));
+        assertEquals("訳r2", r.rows().get(1).ja());
+        assertEquals(new Translator.Stats(1, 0, 1, 1, 0), r.stats());
+    }
+
+    @Test
+    void badOneRowBatchGoesStraightToNoContext() throws Exception {
+        List<Row> rows = new ArrayList<>(lines(3));
+        rows.set(1, new Row("q1", RowKind.QUESTION_JA, null, null, null, "質問", List.of(2), List.of()));
+        FakeLlm llm = new FakeLlm() {
+            @Override
+            public Response complete(Request request) throws IOException {
+                Response r = super.complete(request);
+                return user(request).contains("直前の文脈")
+                        ? new Response(r.content().replace("訳r3", "발언3"), null, "stop") : r;
+            }
+        };
+
+        Translator.Result r = Translator.run(llm, rows, SPEAKERS, Glossary.EMPTY, f -> {});
+
+        // r3 묶음(한 행)은 재시도까지 문맥과 함께 물었으므로 세 번째는 바로 문맥 없이 묻는다.
+        assertEquals(List.of("r1", "r3", "r3", "r3"), llm.requests.stream().map(q -> ids(q).getFirst()).toList());
+        assertTrue(user(llm.requests.get(2)).contains("直前の文脈"));
+        assertFalse(user(llm.requests.get(3)).contains("直前の文脈"));
+        assertEquals("訳r3", r.rows().get(2).ja());
+        assertEquals(new Translator.Stats(2, 1, 1, 1, 0), r.stats());
     }
 
     @Test
