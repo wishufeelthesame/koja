@@ -75,9 +75,17 @@ final class ReviewEdits {
     /** 앞뒤 공백·빈 출연자만 다른 입력은 변경으로 보지 않고 그대로 돌려준다(D-093). */
     static Project setMeta(Project project, Meta meta) {
         Objects.requireNonNull(project, "project");
+        Meta old = project.meta();
+        Meta before = normalized(old);
         Meta next = normalized(meta);
-        if (next.equals(normalized(project.meta()))) {
+        if (next.equals(before)) {
             return project;
+        }
+        if (old != null) {
+            // 고치지 않은 칸은 앞뒤 공백·줄바꿈까지 그대로 둔다(D-098).
+            next = new Meta(next.title().equals(before.title()) ? old.title() : next.title(),
+                    next.topic().equals(before.topic()) ? old.topic() : next.topic(),
+                    next.participants().equals(before.participants()) ? old.participants() : next.participants());
         }
         return new Project(project.version(), project.source(), next, project.videoType(), project.speakers(),
                 project.sttSegments(), project.rows(), project.ignoredSegIds(), project.glossary(), project.stages());

@@ -136,7 +136,7 @@ public final class SheetsExporter {
                 .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(meta)))
                 .build();
         try {
-            return send(req, false);
+            return send(http, req, false);
         } catch (ConnectException | HttpConnectTimeoutException e) {
             throw new IOException(disconnected(CREATING, e), e);
         } catch (IOException e) {
@@ -161,7 +161,7 @@ public final class SheetsExporter {
 
     private HttpResponse<String> sendWrite(HttpRequest req) throws IOException, InterruptedException {
         try {
-            return send(req, true);
+            return send(http, req, true);
         } catch (IOException e) {
             throw new IOException(disconnected(WRITING, e), e);
         }
@@ -169,7 +169,7 @@ public final class SheetsExporter {
 
     private boolean delete(String id, String accessToken) {
         try {
-            int status = send(request(drive, "/drive/v3/files/" + encode(id) + "?supportsAllDrives=true", accessToken, timeout)
+            int status = send(http, request(drive, "/drive/v3/files/" + encode(id) + "?supportsAllDrives=true", accessToken, timeout)
                     .DELETE().build(), false).statusCode();
             return status >= 200 && status < 300;
         } catch (IOException | InterruptedException e) {
@@ -177,13 +177,14 @@ public final class SheetsExporter {
         }
     }
 
-    /** interruptible이 아니면 interrupt가 걸려 있어도 응답이나 제한 시간까지 기다린다. */
-    private HttpResponse<String> send(HttpRequest req, boolean interruptible) throws IOException, InterruptedException {
+    /** req의 timeout을 본문까지 건다. interruptible이 아니면 interrupt가 걸려 있어도 응답이나 제한 시간까지 기다린다. */
+    static HttpResponse<String> send(HttpClient http, HttpRequest req, boolean interruptible)
+            throws IOException, InterruptedException {
         CompletableFuture<HttpResponse<String>> sent =
                 http.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         // HttpRequest.timeout은 응답 머리글까지만 잰다. 본문이 멈춰도 끝나게 전체에도 건다.
         CompletableFuture<HttpResponse<String>> bounded = sent.copy()
-                .orTimeout(req.timeout().orElse(timeout).toMillis(), TimeUnit.MILLISECONDS);
+                .orTimeout(req.timeout().orElseThrow().toMillis(), TimeUnit.MILLISECONDS);
         try {
             return interruptible ? bounded.get() : bounded.join();
         } catch (ExecutionException | CompletionException e) {

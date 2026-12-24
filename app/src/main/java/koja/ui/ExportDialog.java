@@ -57,9 +57,7 @@ final class ExportDialog {
     private final HostServices host;
     private final Function<Meta, Project> applyMeta;
     private final Stage dialog = new Stage();
-    private final TextField title = new TextField();
-    private final TextField topic = new TextField();
-    private final TextArea participants = new TextArea();
+    private final MetaFields fields;
     private final TextField folder = new TextField();
     private final TextField clientId = new TextField();
     private final PasswordField clientSecret = new PasswordField();
@@ -70,6 +68,43 @@ final class ExportDialog {
     private final Button export = new Button("내보내기");
     private Account account;
 
+    /** 제목·주제·출연자 입력칸. 입력칸은 줄바꿈을 지우거나 이름을 나누므로, 고치지 않은 칸은 원래 값을 그대로 쓴다(D-098). */
+    static final class MetaFields {
+        final TextField title = new TextField();
+        final TextField topic = new TextField();
+        final TextArea participants = new TextArea();
+        private Meta original;
+        private String shownTitle;
+        private String shownTopic;
+        private String shownParticipants;
+
+        MetaFields(Meta original) {
+            Meta meta = ReviewEdits.normalized(original);
+            this.original = original == null ? meta : original;
+            title.setText(meta.title());
+            topic.setText(meta.topic());
+            participants.setText(String.join("\n", meta.participants()));
+            rememberShown();
+        }
+
+        /** 제출할 값. 내보내기가 실패해 다시 제출할 때 앞서 고치기 전 값이 돌아오지 않게, 낸 값을 새 기준으로 삼는다. */
+        Meta submit() {
+            original = new Meta(
+                    title.getText().equals(shownTitle) ? original.title() : title.getText(),
+                    topic.getText().equals(shownTopic) ? original.topic() : topic.getText(),
+                    participants.getText().equals(shownParticipants) ? original.participants()
+                            : participants.getText().lines().toList());
+            rememberShown();
+            return original;
+        }
+
+        private void rememberShown() {
+            shownTitle = title.getText();
+            shownTopic = topic.getText();
+            shownParticipants = participants.getText();
+        }
+    }
+
     /** applyMeta는 고친 영상 정보를 검수 화면에 반영하고 내보낼 프로젝트를 돌려준다. */
     static void show(Window owner, Project project, HostServices host, Function<Meta, Project> applyMeta) {
         new ExportDialog(owner, project, host, applyMeta).open();
@@ -79,20 +114,17 @@ final class ExportDialog {
         this.host = host;
         this.applyMeta = applyMeta;
 
-        Meta meta = ReviewEdits.normalized(project.meta());
-        title.setText(meta.title());
-        topic.setText(meta.topic());
-        participants.setText(String.join("\n", meta.participants()));
-        participants.setPromptText("한 줄에 한 명");
-        participants.setPrefRowCount(3);
+        fields = new MetaFields(project.meta());
+        fields.participants.setPromptText("한 줄에 한 명");
+        fields.participants.setPrefRowCount(3);
         folder.setPromptText("https://drive.google.com/drive/folders/… (비우면 내 드라이브)");
 
         GridPane form = new GridPane();
         form.setHgap(12);
         form.setVgap(8);
-        addField(form, 0, "제목", title);
-        addField(form, 1, "주제", topic);
-        addField(form, 2, "출연자", participants);
+        addField(form, 0, "제목", fields.title);
+        addField(form, 1, "주제", fields.topic);
+        addField(form, 2, "출연자", fields.participants);
         addField(form, 3, "드라이브 폴더", folder);
 
         GridPane clientForm = new GridPane();
@@ -109,7 +141,7 @@ final class ExportDialog {
         accountStatus.setWrapText(true);
         signOut.setOnAction(e -> loadAccount(secrets -> new GoogleAuth(account.client(), secrets).signOut()));
         changeClient.setOnAction(e -> {
-            if (confirm("클라이언트 다시 입력", "저장된 클라이언트 ID와 시크릿을 지웁니다. 계속할까요?")) {
+            if (confirm("클라이언트 다시 입력", "저장된 클라이언트 ID·시크릿과 구글 로그인 정보를 지웁니다. 계속할까요?")) {
                 loadAccount(GoogleAuth.Client::forgetSaved);
             }
         });
@@ -174,7 +206,7 @@ final class ExportDialog {
         GoogleAuth.Client client = account.client();
         Optional<String> folderId;
         try {
-            if (title.getText().isBlank()) {
+            if (fields.title.getText().isBlank()) {
                 throw new IllegalArgumentException("제목을 입력하세요.");
             }
             folderId = SheetsExporter.folderId(folder.getText());
@@ -185,7 +217,7 @@ final class ExportDialog {
             alert(Alert.AlertType.WARNING, "입력을 확인하세요", new Label(e.getMessage()));
             return;
         }
-        Project target = applyMeta.apply(new Meta(title.getText(), topic.getText(), participants.getText().lines().toList()));
+        Project target = applyMeta.apply(fields.submit());
         run(target, folderId, client);
     }
 

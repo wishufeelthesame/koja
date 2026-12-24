@@ -26,7 +26,11 @@ class ReviewCellsTest {
     @BeforeAll
     static void startJavaFx() {
         System.setProperty("glass.taskbarApplication", "false");
-        Platform.startup(() -> {});
+        try {
+            Platform.startup(() -> {});
+        } catch (IllegalStateException e) {
+            // JVM마다 한 번만 켤 수 있다. 같은 JVM의 다른 테스트 클래스가 이미 켰다.
+        }
     }
 
     private static Row row(RowKind kind, String ko, String ja, Flag... flags) {
