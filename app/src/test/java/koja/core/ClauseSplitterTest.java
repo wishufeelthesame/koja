@@ -132,6 +132,19 @@ class ClauseSplitterTest {
     }
 
     @Test
+    void overlongWordDoesNotPullLaterCandidatesIntoItsPiece() {
+        // 첫 조각의 단어 끝(14초)이 셋째 조각까지 겹쳐도 후보 단어는 시각이 맞는 조각에 들어간다(D-111).
+        KoCandidate ko = new KoCandidate("가 나 다", List.of(new Word(0, 1_000, "가"), new Word(8_200, 9_300, " 나"),
+                new Word(10_200, 10_800, " 다")));
+        SttSegment s = new SttSegment(1, 0, 15_000, "あ い う", "ja", null,
+                List.of(new Word(0, 14_000, "あ"), new Word(8_000, 9_500, " い"), new Word(10_000, 13_000, " う")), ko);
+        List<Unit> units = ClauseSplitter.split(List.of(s),
+                List.of(new Turn(0, 7_500, "S1"), new Turn(7_600, 9_700, "S2"), new Turn(9_800, 14_000, "S3")));
+        assertEquals(List.of("あ", "い", "う"), units.stream().map(Unit::text).toList());
+        assertEquals(List.of("가", "나", "다"), units.stream().map(u -> u.ko().text()).toList());
+    }
+
+    @Test
     void keepsSegmentWholeWhenCandidateOrderWouldFlip() {
         KoCandidate ko = new KoCandidate("처음 다음", List.of(new Word(5_000, 5_400, "처음"), new Word(100, 400, " 다음")));
         SttSegment s = new SttSegment(1, 0, 7_000, "あ う", "ja", null,

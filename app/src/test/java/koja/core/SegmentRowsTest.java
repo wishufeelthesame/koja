@@ -39,6 +39,15 @@ class SegmentRowsTest {
     }
 
     @Test
+    void emptyKoreanCandidateStillStartsAtFirstSpokenWord() {
+        // 한국어 칸이 비어도 행을 누르면 말이 시작되는 곳으로 가야 한다. 구간 시작은 VAD 값이라 더 이르다(D-040, D-111).
+        Row row = SegmentRows.build(List.of(new SttSegment(1, 1_000, 5_000, "hello", "en", "S1",
+                List.of(new Word(2_400, 2_900, "hello")), null)), SPEAKERS).getFirst();
+        assertEquals("", row.ko());
+        assertEquals(2_400L, row.startMs());
+    }
+
+    @Test
     void noSegmentsNoRows() {
         assertEquals(List.of(), SegmentRows.build(List.of(), SPEAKERS));
     }

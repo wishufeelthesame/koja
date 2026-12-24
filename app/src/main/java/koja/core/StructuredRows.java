@@ -53,7 +53,9 @@ public final class StructuredRows {
                 // 다만 여기서 새 행을 시작한다던 표시는 남긴다. 그 분류가 쓰는 영역의 다음 단위가 새 행을 연다.
                 if (it.newRow()) {
                     switch (it.action()) {
-                        case LINE, QUESTION_KO -> ko = null;
+                        // LINE은 newRow=true가 프롬프트 기본값이라 문장 중간의 기호에도 붙는다. 문장 끝 부호일 때만 끊는다(D-111).
+                        case LINE -> ko = endsSentence(u) ? null : ko;
+                        case QUESTION_KO -> ko = null;
                         case QUESTION_JA -> ja = null;
                         case BOTH_JA_LINE -> {
                             ko = null;
@@ -162,7 +164,7 @@ public final class StructuredRows {
 
     private static boolean canMerge(Building row, Unit u, Map<Integer, Unit> units) {
         Unit prev = units.get(row.ids.getLast());
-        if (ClauseSplitter.END.matcher(koText(prev).strip()).find()) {
+        if (endsSentence(prev)) {
             return false;
         }
         int cur = 0;
@@ -172,6 +174,10 @@ public final class StructuredRows {
         long ms = prev.endMs() - units.get(row.ids.getFirst()).startMs();
         return cur < MAX_MERGE_CUR_HANGUL && ms < MAX_MERGE_CUR_MS && u.startMs() - prev.endMs() < MAX_MERGE_GAP_MS
                 && cur + ClauseSplitter.hangul(koText(u)) <= MAX_MERGE_TOTAL_HANGUL;
+    }
+
+    private static boolean endsSentence(Unit u) {
+        return ClauseSplitter.END.matcher(koText(u).strip()).find();
     }
 
     /** 한국어 행에 들어가는 텍스트: 한국어 단위는 1차 원문, 아니면 한국어 후보, 후보가 없으면 빈 값(D-040·D-071). */

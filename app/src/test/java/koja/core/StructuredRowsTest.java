@@ -14,6 +14,7 @@ import koja.core.Project.KoCandidate;
 import koja.core.Project.Row;
 import koja.core.Project.RowKind;
 import koja.core.Project.Speaker;
+import koja.core.Project.VideoType;
 import koja.core.Project.Word;
 import koja.core.StageStore.Unit;
 import koja.core.StageStore.UnitRow;
@@ -67,20 +68,61 @@ class StructuredRowsTest {
         assertEquals(List.of(2), out.ignored());
     }
 
+    static List<List<Integer>> unitIds(Chunk chunk) {
+        return chunk.rows().stream().map(UnitRow::unitIds).toList();
+    }
+
     @Test
-    void newRowMarkedOnSymbolOnlyUnitCarriesForEveryRowKind() {
-        Map<Integer, Unit> ko = map(unit(1, 1, 0, "S1", "ko", "질문", null), unit(2, 2, 1_000, "S1", "ko", "「", null),
-                unit(3, 3, 2_000, "S1", "ko", "다음 질문", null));
-        for (Action action : List.of(Action.LINE, Action.QUESTION_KO)) {
-            Chunk out = StructuredRows.toRows(List.of(item(1, action, true), item(2, action, true), item(3, action, false)), ko);
-            assertEquals(List.of(List.of(1), List.of(3)), out.rows().stream().map(UnitRow::unitIds).toList(), action.name());
+    void newRowOnSymbolOnlyLineBreaksOnlyAtSentenceEnd() {
+        // LINE은 newRow=true가 프롬프트 기본값이라, 문장 중간의 기호에 붙은 표시로는 행을 나누지 않는다(D-111).
+        for (String symbol : List.of("「", "…", ",", "-", "♪")) {
+            Chunk out = StructuredRows.toRows(List.of(item(1, Action.LINE, true), item(2, Action.LINE, true),
+                    item(3, Action.LINE, false)), koreanAround(symbol));
+            assertEquals(List.of(List.of(1, 3)), unitIds(out), symbol);
             assertEquals(List.of(2), out.ignored());
         }
-        Map<Integer, Unit> ja = map(unit(1, 1, 0, "S1", "ja", "質問", "질문"), unit(2, 2, 1_000, "S1", "ja", "「", null),
+        // 문장 끝 부호가 따로 떨어진 절이면 앞 문장은 끝났다. 앞 절에는 부호가 없어 canMerge가 알 수 없다.
+        for (String symbol : List.of(".", "?", "。", "！")) {
+            Chunk out = StructuredRows.toRows(List.of(item(1, Action.LINE, true), item(2, Action.LINE, true),
+                    item(3, Action.LINE, false)), koreanAround(symbol));
+            assertEquals(List.of(List.of(1), List.of(3)), unitIds(out), symbol);
+            assertEquals(List.of(2), out.ignored());
+        }
+        // 기호 뒤 절이 스스로 새 행이라고 하면 그대로 나눈다.
+        assertEquals(List.of(List.of(1), List.of(3)), unitIds(StructuredRows.toRows(List.of(item(1, Action.LINE, true),
+                item(2, Action.LINE, true), item(3, Action.LINE, true)), koreanAround("…"))));
+    }
+
+    static Map<Integer, Unit> koreanAround(String symbol) {
+        return map(unit(1, 1, 0, "S1", "ko", "앞 조각", null), unit(2, 2, 1_000, "S1", "ko", symbol, null),
+                unit(3, 3, 2_000, "S1", "ko", "뒤 조각", null));
+    }
+
+    @Test
+    void newRowMarkedOnSymbolOnlyUnitCarriesToNextQuestion() {
+        Chunk ko = StructuredRows.toRows(List.of(item(1, Action.QUESTION_KO, true), item(2, Action.QUESTION_KO, true),
+                item(3, Action.QUESTION_KO, false)), koreanAround("「"));
+        assertEquals(List.of(List.of(1), List.of(3)), unitIds(ko));
+        assertEquals(List.of(2), ko.ignored());
+
+        // BOTH_JA_LINE은 한국어 후보가 있는 절에만 쓸 수 있어(D-045) 기호 절에도 기호 후보를 둔다.
+        Map<Integer, Unit> ja = map(unit(1, 1, 0, "S1", "ja", "質問", "질문"), unit(2, 2, 1_000, "S1", "ja", "「", "- -"),
                 unit(3, 3, 2_000, "S1", "ja", "次", "다음"));
-        Chunk both = StructuredRows.toRows(List.of(item(1, Action.BOTH_JA_LINE, true), item(2, Action.BOTH_JA_LINE, true),
-                item(3, Action.QUESTION_JA, false)), ja);
-        assertEquals(List.of(List.of(1), List.of(1), List.of(3)), both.rows().stream().map(UnitRow::unitIds).toList());
+        for (Action next : List.of(Action.QUESTION_JA, Action.LINE)) {
+            List<Item> items = List.of(item(1, Action.BOTH_JA_LINE, true), item(2, Action.BOTH_JA_LINE, true),
+                    item(3, next, false));
+            assertNull(StructuringValidator.parseItems(json(items), List.of(1, 2, 3),
+                    ja.values().stream().filter(Unit::hasKoCandidate).map(Unit::id).collect(Collectors.toSet()),
+                    StructuringValidator.actionsFor(VideoType.INTERVIEW_JA, true)).error());
+            Chunk both = StructuredRows.toRows(items, ja);
+            assertEquals(List.of(List.of(1), List.of(1), List.of(3)), unitIds(both), next.name());
+            assertEquals(List.of(2), both.ignored());
+        }
+    }
+
+    static String json(List<Item> items) {
+        return items.stream().map(i -> "{\"id\":" + i.id() + ",\"action\":\"" + i.action() + "\",\"newRow\":" + i.newRow()
+                + ",\"flags\":[]}").collect(Collectors.joining(",", "{\"items\":[", "]}"));
     }
 
     @Test
@@ -208,6 +250,15 @@ class StructuredRowsTest {
         Map<Integer, Unit> units = map(unit(1, 1, 0, null, "ko", "앞", null), unit(2, 1, 1_000, null, "ko", "뒤", null));
         assertEquals(2, StructuredRows.toRows(List.of(item(1, Action.LINE, true), item(2, Action.LINE, false)), units)
                 .rows().size());
+    }
+
+    @Test
+    void unassignedJapaneseQuestionsAreNotJoined() {
+        Map<Integer, Unit> units = map(unit(1, 1, 0, null, "ja", "質問", null), unit(2, 2, 1_000, null, "ja", "続き", null),
+                unit(3, 3, 2_000, "S1", "ja", "次", null));
+        Chunk out = StructuredRows.toRows(List.of(item(1, Action.QUESTION_JA, true), item(2, Action.QUESTION_JA, false),
+                item(3, Action.QUESTION_JA, false)), units);
+        assertEquals(List.of(List.of(1), List.of(2), List.of(3)), unitIds(out));
     }
 
     @Test
