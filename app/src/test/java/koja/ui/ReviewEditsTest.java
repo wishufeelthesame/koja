@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -929,5 +930,20 @@ class ReviewEditsTest {
         Project base = sampleProject();
         assertEquals(VideoType.FREE, ReviewEdits.setVideoType(base, VideoType.FREE).videoType());
         assertNull(ReviewEdits.setVideoType(base, null).videoType());
+    }
+
+    @Test
+    void editsMetaOnly() {
+        Project base = sampleProject();
+        Project.Meta meta = new Project.Meta("새 제목", "주제", List.of("선수A", "선수B"));
+        Project edited = ReviewEdits.setMeta(base, new Project.Meta(" 새 제목 ", "주제", List.of("선수A ", " ", "선수B")));
+        assertEquals(new Project(base.version(), base.source(), meta, base.videoType(), base.speakers(), base.sttSegments(),
+                base.rows(), base.ignoredSegIds(), base.glossary(), base.stages()), edited);
+
+        // 고치지 않고 내보내면 저장 안 한 변경으로 잡히지 않는다.
+        assertSame(base, ReviewEdits.setMeta(base, new Project.Meta("테스트", " ", List.of(""))));
+        Project noMeta = new Project(base.version(), base.source(), null, base.videoType(), base.speakers(),
+                base.sttSegments(), base.rows(), base.ignoredSegIds(), base.glossary(), base.stages());
+        assertSame(noMeta, ReviewEdits.setMeta(noMeta, new Project.Meta("", null, null)));
     }
 }

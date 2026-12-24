@@ -70,7 +70,7 @@ poc/            M0 비교 실험 스크립트 (Python + uv, 앱과 분리). 사�
   src/main/java/koja/engine/whisper  로컬 STT 2회 방식 (WhisperTranscriber: whisper-server 호출, 응답 파싱, WAV 자르기)
   src/main/java/koja/media    ffmpeg 호출 (가져오기: audio.wav, proxy.mp4)
   src/main/java/koja/runtime  ffmpeg 위치·인코더(Ffmpeg), whisper-server 위치·실행·모델(WhisperServer), llama-server 위치·실행 환경(LlamaServer), 데이터·모델·엔진 경로(AppPaths), 모델 다운로드(ModelStore), 윈도우 엔진 받기·설치(EngineStore), 로컬 HTTP 서버(LocalServer), OS 비밀값 보관(SecretStore)
-  src/main/java/koja/export   구글 OAuth 로그인(루프백 + PKCE), drive.file PoC(DriveFolderPoc)
+  src/main/java/koja/export   구글 OAuth 로그인·클라이언트 보관(GoogleAuth, 루프백 + PKCE), 시트 요청 본문(SheetLayout), Drive·Sheets 호출(SheetsExporter), drive.file PoC(DriveFolderPoc)
   src/test/java/           JUnit 테스트
 ```
 
@@ -82,7 +82,6 @@ app/src/main/java/koja/
   engine   Transcriber / Diarizer / LlmClient / FrameReader 구현
   media    프레임 추출 등 ffmpeg 호출 추가
   runtime  내장 바이너리(번들 ffmpeg 포함)·모델 관리
-  export   Google Sheets 내보내기
 eval/           평가 스크립트와 결과 (results/ 아래 날짜별)
 samples/        샘플 영상·정답 시트, README.md(외부 전송 허용 표) (커밋 금지)
 ```
