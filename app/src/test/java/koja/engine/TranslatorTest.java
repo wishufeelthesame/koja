@@ -417,6 +417,42 @@ class TranslatorTest {
         assertEquals(0, r.stats().failedRows());
     }
 
+    /** 두 행 묶음의 첫 응답, 다시 물은 응답, 하나씩 물은 응답을 정해 준다. 답은 r1, r2 순서다. */
+    static FakeLlm arrivals(List<String> first, List<String> second, List<String> alone) {
+        FakeLlm llm = new FakeLlm();
+        llm.reply = ids -> {
+            List<String> ja = ids.size() == 1 ? alone : llm.requests.size() == 1 ? first : second;
+            return reply(ids).replace("訳r1", ja.get(0)).replace("訳r2", ja.get(1));
+        };
+        return llm;
+    }
+
+    static final List<Row> ARRIVALS = List.of(line(1, "1번이 도착했습니다"), line(2, "2번이 도착했습니다"));
+
+    @Test
+    void shiftFoundOnRetryAlsoDoubtsRowsKeptFromFirstAnswer() throws Exception {
+        // 첫 응답은 r2가 비어 밀림이 보이지 않고, 다시 물은 응답에서 보인다. r1은 하나씩 물어도 답을 못 받는다.
+        FakeLlm llm = arrivals(List.of("2番が到着", ""), List.of("2番が到着", "1番が到着"), List.of(".", "2番が到着しました"));
+
+        Translator.Result r = Translator.run(llm, ARRIVALS, SPEAKERS, Glossary.EMPTY, f -> {});
+
+        assertEquals(List.of(List.of("r1", "r2"), List.of("r1", "r2"), List.of("r1"), List.of("r2")),
+                llm.requests.stream().map(TranslatorTest::ids).toList());
+        assertEquals(List.of("2番が到着", "2番が到着しました"), r.rows().stream().map(Row::ja).toList());
+        assertEquals(List.of(List.of(Flag.TEXT_UNSURE), List.of()), r.rows().stream().map(Row::flags).toList());
+    }
+
+    @Test
+    void shiftVisibleOnlyAfterJoiningTwoAnswersIsAskedRowByRow() throws Exception {
+        // 두 응답 모두 한 행씩 비어 따로 보면 밀림이 보이지 않는다.
+        FakeLlm llm = arrivals(List.of("2番が到着", ""), List.of("", "1番が到着"), List.of("1番が到着", "2番が到着"));
+
+        Translator.Result r = Translator.run(llm, ARRIVALS, SPEAKERS, Glossary.EMPTY, f -> {});
+
+        assertEquals(List.of("1番が到着", "2番が到着"), r.rows().stream().map(Row::ja).toList());
+        assertTrue(r.rows().stream().allMatch(row -> row.flags().isEmpty()));
+    }
+
     @Test
     void oversizedAnswerToOneRowBatchIsAskedWithoutContext() throws Exception {
         List<Row> rows = List.of(line(1, "오늘 경기 좋았어요"),

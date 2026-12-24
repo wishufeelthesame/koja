@@ -177,6 +177,7 @@ public final class Translator {
      * 재시도 문구로 인한 컨텍스트 초과) 남긴다(D-089). 첫 요청의 컨텍스트 초과는 같은 요청을 다시 보내지 않고 그대로 던진다(D-067).
      * 출력 잘림은 여러 행 묶음이면 검증 실패로 다시 묻고, 한 행이면 던진다.
      * 밀린 것으로 의심되는 응답은 묶음째 다시 묻지 않는다. 다시 받은 답이 일부만 밀리면 검출하지 못할 수 있다(D-109).
+     * 재시도에서 의심되면 앞 응답에서 통과한 행도 의심한다.
      * st가 null이면 행 하나씩 묻는 대체 경로라 한 번만 묻고 통계를 세지 않는다.
      */
     private static Answer ask(LlmClient llm, List<Row> rows, List<Integer> batch, List<Speaker> speakers,
@@ -194,10 +195,13 @@ public final class Translator {
                 TranslationValidator.Parsed p = TranslationValidator.parse(
                         llm.complete(Request.withSchema(messages, schema, MAX_TOKENS)).content(), ids, ko, glossary);
                 if (batch.size() > 1 && p.ja() != null && TranslationValidator.shifted(ko, p.ja(), glossary)) {
-                    if (Arrays.stream(passed).allMatch(Objects::isNull)) {
-                        return new Answer(p.ja(), true);
+                    // 앞 응답에서 통과한 행도 같은 묶음 답이라 함께 의심한다. 그때는 옆 행이 불량이라 밀림이 안 보였을 수 있다.
+                    for (int k = 0; k < passed.length; k++) {
+                        if (passed[k] == null) {
+                            passed[k] = p.ja().get(k);
+                        }
                     }
-                    break;
+                    return new Answer(Arrays.asList(passed), true);
                 }
                 if (p.error() == null) {
                     if (st != null && attempt == 0) {
@@ -233,6 +237,8 @@ public final class Translator {
             retry.add(TranslationPrompts.retry(error, ids));
             messages = retry;
         }
-        return new Answer(Arrays.asList(passed), false);
+        // 두 응답에서 통과한 행을 합쳐야 보이는 밀림도 있다.
+        List<String> joined = Arrays.asList(passed);
+        return new Answer(joined, batch.size() > 1 && TranslationValidator.shifted(ko, joined, glossary));
     }
 }

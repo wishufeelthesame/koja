@@ -845,6 +845,68 @@ class PipelineTest {
     }
 
     @Test
+    void batchNotSavedBeforeCancelIsTranslatedAgain() throws Exception {
+        Path file = structuredWithLines(20);
+        Path dir = file.getParent();
+        assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
+        List<List<String>> asked = new ArrayList<>();
+
+        assertThrows(InterruptedException.class, () -> Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, mt(asked, n -> {
+            if (n == 1) {
+                Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-xr-xr-x"));
+            } else if (n == 2) {
+                Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
+                Thread.currentThread().interrupt();
+            }
+        }), "valorant", null, (s, f) -> {}));
+
+        assertTrue(ja(ProjectStore.load(file)).stream().limit(8).allMatch(java.util.Objects::isNull));
+        asked.clear();
+        Project done = Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, mt(asked, n -> {}), "valorant", null, (s, f) -> {});
+        assertEquals("r1", asked.getFirst().getFirst());
+        assertTrue(ja(done).stream().noneMatch(java.util.Objects::isNull));
+    }
+
+    static Project.Row withId(Project.Row r, String id) {
+        return new Project.Row(id, r.kind(), r.startMs(), r.speakerId(), r.ko(), r.ja(), r.segIds(), r.flags());
+    }
+
+    @Test
+    void duplicateRowIdsStopTranslationBeforeAsking() throws Exception {
+        Path file = structuredWithLines(10);
+        Project p = ProjectStore.load(file);
+        Pipeline.Opener<LlmClient> opener = () -> {
+            log.add("open mt");
+            return mt(new ArrayList<>(), n -> {}).open();
+        };
+        List<Project.Row> bothBlank = new ArrayList<>(p.rows());
+        bothBlank.set(8, withId(bothBlank.get(8), "r1"));
+        List<Project.Row> oneFilled = new ArrayList<>(bothBlank);
+        oneFilled.set(0, withJa(oneFilled.get(0), "人が直した訳"));
+
+        for (List<Project.Row> rows : List.of(bothBlank, oneFilled)) {
+            ProjectStore.save(withRows(p, rows), file);
+            String before = Files.readString(file);
+
+            IOException e = assertThrows(IOException.class,
+                    () -> Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, opener, "valorant", null, (s, f) -> {}));
+
+            assertTrue(e.getMessage().contains("[r1]"), e.getMessage());
+            assertEquals(List.of(), log);
+            assertEquals(before, Files.readString(file));
+            assertFalse(Files.exists(file.resolveSibling(ProjectFiles.TRANSLATION)));
+        }
+
+        // 번역하지 않는 행끼리 겹친 것은 translation.json에 쓰지 않아 막지 않는다.
+        List<Project.Row> bothFilled = new ArrayList<>(oneFilled);
+        bothFilled.set(8, withJa(bothFilled.get(8), "人が直した訳"));
+        ProjectStore.save(withRows(p, bothFilled), file);
+        Project done = Pipeline.run(file, NO_STT, NO_DIAR, NO_LLM, opener, "valorant", null, (s, f) -> {});
+        assertEquals("訳r10", done.rows().getLast().ja());
+        assertEquals("人が直した訳", done.rows().get(8).ja());
+    }
+
+    @Test
     void reviewSaveBetweenBatchesRaisesConflictAndSurvives() throws Exception {
         Path file = structuredWithLines(20);
 

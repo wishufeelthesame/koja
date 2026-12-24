@@ -269,12 +269,7 @@ final class PipelineDialog {
             } else {
                 alert(owner, cancelled ? Alert.AlertType.INFORMATION : Alert.AlertType.ERROR,
                         cancelled ? "취소했습니다" : "처리에 실패했습니다",
-                        (cancelled ? "" : (t.getMessage() == null ? t.toString() : t.getMessage()) + "\n\n")
-                                + "끝난 단계, 이미 번역한 묶음, 받은 모델은 남아 있습니다. 다시 실행하면 이어서 합니다(처리 → 전사·화자 구분·구조화·번역 실행)."
-                                + (cancelled ? "" : "\n오류가 " + ProjectFiles.STT + "·" + ProjectFiles.DIAR + "·"
-                                        + ProjectFiles.ROWS + "·" + ProjectFiles.TRANSLATION
-                                        + "의 형식·내용이 잘못됐다는 것이면 그 파일을 지우고 다시 실행하면 그 단계부터 다시 합니다."
-                                        + " 권한·잠금 오류면 지우지 말고 원인을 해결한 뒤 다시 실행하세요."));
+                        stoppedMessage(cancelled, t));
             }
             // 끝난 단계가 디스크에 저장됐다. 화면이 옛 프로젝트를 들고 있으면 저장할 때 그 완료 표시를 덮는다.
             onStopped.run();
@@ -282,6 +277,17 @@ final class PipelineDialog {
 
         dialog.show();
         worker.start();
+    }
+
+    /** 취소·실패 안내. 중간 저장은 실패해도 번역을 이어 가므로(D-108) 번역한 묶음이 모두 남았다고 말하지 않는다. */
+    static String stoppedMessage(boolean cancelled, Throwable t) {
+        return (cancelled ? "" : (t.getMessage() == null ? t.toString() : t.getMessage()) + "\n\n")
+                + "끝난 단계, 저장된 번역, 받은 모델은 남아 있습니다. 다시 실행하면 이어서 합니다(처리 → 전사·화자 구분·구조화·번역 실행)."
+                + " 저장하지 못한 번역은 그때 다시 번역합니다."
+                + (cancelled ? "" : "\n오류가 " + ProjectFiles.STT + "·" + ProjectFiles.DIAR + "·"
+                        + ProjectFiles.ROWS + "·" + ProjectFiles.TRANSLATION
+                        + "의 형식·내용이 잘못됐다는 것이면 그 파일을 지우고 다시 실행하면 그 단계부터 다시 합니다."
+                        + " 권한·잠금 오류면 지우지 말고 원인을 해결한 뒤 다시 실행하세요.");
     }
 
     static boolean hasSavedReviewState(Project project) {

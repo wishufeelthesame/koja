@@ -207,6 +207,19 @@ class PipelineDialogTest {
     }
 
     @Test
+    void stoppedMessagePromisesOnlySavedTranslations() {
+        for (boolean cancelled : new boolean[] { true, false }) {
+            String message = PipelineDialog.stoppedMessage(cancelled, new IOException("디스크 오류"));
+
+            // 중간 저장이 실패한 채 멈추면 번역한 묶음도 남지 않는다.
+            assertFalse(message.contains("이미 번역한 묶음"), message);
+            assertTrue(message.contains("저장된 번역"), message);
+            assertTrue(message.contains("저장하지 못한 번역은"), message);
+            assertEquals(!cancelled, message.startsWith("디스크 오류"));
+        }
+    }
+
+    @Test
     void formatsStageLabelsIncludingStructuringAndTranslation() {
         assertEquals("음성 인식(STT)", PipelineDialog.label(Pipeline.STT, LlamaModel.GEMMA_4_E4B));
         assertEquals("화자 구분", PipelineDialog.label(Pipeline.DIAR, LlamaModel.GEMMA_4_E4B));

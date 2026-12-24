@@ -5,6 +5,7 @@ import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -235,6 +236,7 @@ public final class Pipeline {
         Path dir = session.file.toAbsolutePath().getParent();
         checkInterrupt();
         Glossary glossary = Glossary.load(overrideGlossary ? glossaryId : p.glossary(), glossaryDir);
+        requireUniqueTargetIds(p.rows());
         // 새 translation.json을 쓰기 전에 옛 완료 표시를 지운다. 사이에 멈추면 옛 표시가 새 파일을 완료로 보이게 한다.
         if (p.stages() != null && p.stages().containsKey(TRANSLATE)) {
             p = withoutStages(p, TRANSLATE);
@@ -268,6 +270,22 @@ public final class Pipeline {
         session.saveWithStageFile(translated,
                 () -> StageStore.saveTranslation(translationResult, dir.resolve(ProjectFiles.TRANSLATION)));
         return translated;
+    }
+
+    /** translation.json은 행 id로 번역을 적으므로, 번역할 행의 id가 다른 행과 겹치면 한쪽이 사라진다. 묻기 전에 멈춘다(D-108). */
+    private static void requireUniqueTargetIds(List<Project.Row> rows) throws IOException {
+        Set<String> seen = new HashSet<>();
+        Set<String> repeated = new HashSet<>();
+        for (Project.Row r : rows) {
+            if (!seen.add(r.id())) {
+                repeated.add(r.id());
+            }
+        }
+        List<String> bad = rows.stream().filter(TranslationValidator::needsTranslation).map(Project.Row::id)
+                .filter(repeated::contains).distinct().toList();
+        if (!bad.isEmpty()) {
+            throw new IOException("project.json에 id가 같은 행이 있어 번역할 수 없습니다: " + bad);
+        }
     }
 
     private static Project withTranslation(Project p, List<Project.Row> rows, String glossary) {
