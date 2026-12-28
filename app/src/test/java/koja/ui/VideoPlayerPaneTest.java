@@ -2,6 +2,7 @@ package koja.ui;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.File;
@@ -13,6 +14,7 @@ import javafx.scene.media.Media;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 
 class VideoPlayerPaneTest {
@@ -29,7 +31,8 @@ class VideoPlayerPaneTest {
     /** 이 컴퓨터의 관리 공유(C$)를 네트워크 경로로 연다. 공유에 들어갈 권한이 없으면 건너뛴다. */
     @Test
     @EnabledOnOs(OS.WINDOWS)
-    void opensNetworkPath(@TempDir Path tmp) throws Exception {
+    // Media가 파일을 잡고 있어 테스트가 끝날 때 폴더를 지울 수 없다. 64바이트짜리 파일이라 남겨 둔다.
+    void opensNetworkPath(@TempDir(cleanup = CleanupMode.NEVER) Path tmp) throws Exception {
         // Media는 만들 때 파일 앞부분의 형식 표시까지만 읽는다.
         byte[] header = new byte[64];
         System.arraycopy("ftypisom".getBytes(StandardCharsets.US_ASCII), 0, header, 4, 8);
@@ -38,6 +41,7 @@ class VideoPlayerPaneTest {
         Path network = Path.of("\\\\127.0.0.1\\" + drive + "$\\" + local.getRoot().relativize(local));
         assumeTrue(Files.isRegularFile(network), "관리 공유를 열 수 없음: " + network);
         assertEquals(network.toFile(), new File(URI.create(VideoPlayerPane.mediaUrl(network.toUri()))));
+        assertThrows(RuntimeException.class, () -> new Media(network.toUri().toString()));
         assertDoesNotThrow(() -> new Media(VideoPlayerPane.mediaUrl(network.toUri())));
     }
 }
