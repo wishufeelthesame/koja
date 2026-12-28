@@ -239,6 +239,7 @@ class PipelineDialogTest {
         SttResult stt = new SttResult(1, "fake-stt", List.of(new SttSegment(1, 0, 1_000, "스파이크 설치", "ko", null)));
         DiarResult diar = new DiarResult(1, "fake-diar", List.of(new Turn(0, 1_000, "A")));
         boolean[] cancelOnTranslate = { false };
+        boolean[] failOnClose = { false };
         Pipeline.Opener<LlmClient> llm = () -> new LlmClient() {
             public String name() { return "fake-llm"; }
             public Response complete(Request request) throws InterruptedException {
@@ -251,7 +252,11 @@ class PipelineDialogTest {
                                 ? "{\"videoType\":\"FREE\",\"speakers\":[{\"id\":\"S1\",\"role\":\"INTERVIEWEE\"}]}"
                                 : "{\"items\":[{\"id\":1,\"action\":\"LINE\",\"newRow\":true,\"flags\":[]}]}", null, "stop");
             }
-            public void close() {}
+            public void close() throws IOException {
+                if (failOnClose[0]) {
+                    throw new IOException("프로세스를 완전히 종료하지 못했습니다");
+                }
+            }
         };
         PipelineDialog.executePipeline(projectFile, () -> new Transcriber() {
             public String name() { return "fake-stt"; }
@@ -276,11 +281,16 @@ class PipelineDialogTest {
         assertThrows(InterruptedException.class, () -> rebuild(projectFile, llm, approved));
         ProjectStore.Loaded afterCancel = KojaApp.loadProject(projectFile);
         assertEquals(edited, afterCancel.project());
+        assertTrue(PipelineDialog.reviewKept(projectFile, edited));
         assertEquals(PipelineDialog.RowsFileState.TYPE_CHANGED,
                 PipelineDialog.inspectRowsFile(projectFile, afterCancel.project()).state());
 
         cancelOnTranslate[0] = false;
-        Project done = rebuild(projectFile, llm, afterCancel.sha256());
+        // 새 결과를 저장한 뒤 엔진을 내리지 못하면 처리는 실패로 끝나지만 검수 내용은 이미 바뀌었다.
+        failOnClose[0] = true;
+        assertThrows(IOException.class, () -> rebuild(projectFile, llm, afterCancel.sha256()));
+        assertFalse(PipelineDialog.reviewKept(projectFile, edited));
+        Project done = ProjectStore.load(projectFile);
         assertEquals("スパイク設置", done.rows().getFirst().ja());
         assertEquals(edited.meta(), done.meta());
         assertEquals(PipelineDialog.RowsFileState.OK, PipelineDialog.inspectRowsFile(projectFile, done).state());

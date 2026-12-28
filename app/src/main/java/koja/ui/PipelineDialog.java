@@ -289,7 +289,7 @@ final class PipelineDialog {
                         (t.getMessage() == null ? t.toString() : t.getMessage())
                                 + "\n\n다른 창에서 저장한 내용을 보존하기 위해 처리 결과를 덮어쓰지 않았습니다. 최신 프로젝트를 다시 불러옵니다.");
             } else {
-                Alert alert = stoppedAlert(cancelled, t, keepsReview);
+                Alert alert = stoppedAlert(cancelled, t, keepsReview && reviewKept(projectFile, project));
                 alert.initOwner(owner);
                 alert.showAndWait();
             }
@@ -338,6 +338,16 @@ final class PipelineDialog {
                 + "그대로 두는 것: 음성 인식·화자 구분 결과, 화자 이름, 영상 정보.\n\n"
                 + "번역까지 끝나야 바뀝니다. 도중에 취소하거나 실패하면 지금 검수 내용이 남습니다.\n"
                 + "지금 행을 계속 쓰려면 취소한 뒤 영상 유형을 되돌리고 저장하세요.";
+    }
+
+    /** 저장된 검수 내용이 처리 전과 같은지. 새 결과를 저장한 뒤 엔진을 내리다 실패할 수도 있어 디스크를 본다(D-118). */
+    static boolean reviewKept(Path projectFile, Project before) {
+        try {
+            Project now = KojaApp.loadProject(projectFile).project();
+            return now.rows().equals(before.rows()) && now.ignoredSegIds().equals(before.ignoredSegIds());
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     static boolean hasSavedReviewState(Project project) {
