@@ -363,6 +363,7 @@ public final class LocalServer implements Closeable {
     private final Thread logDrainer;
     private final Thread shutdownHook;
     private boolean closed;
+    private IOException stopFailure;
 
     private LocalServer(String name, int initialPort, Process process, Config config) {
         this.name = name;
@@ -379,10 +380,9 @@ public final class LocalServer implements Closeable {
                 .name("koja-server-log-" + name)
                 .start(() -> drainLogs(process.getInputStream()));
         this.shutdownHook = new Thread(() -> {
-            try {
-                close();
-            } catch (IOException e) {
-                System.err.println("[koja] 종료 훅에서 서버 정리 실패(" + name + "): " + e.getMessage());
+            // close()를 부르면 끝나지 않은 HTTP 요청을 기다리느라 앱이 끝나지 못할 수 있다.
+            if (stopProcessOnce() && stopFailure != null) {
+                System.err.println("[koja] 종료 훅에서 서버 정리 실패(" + name + "): " + stopFailure.getMessage());
             }
         }, "koja-server-shutdown-" + name);
     }
@@ -740,19 +740,12 @@ public final class LocalServer implements Closeable {
     /**
      * 서버와 모든 하위 프로세스를 정리하고 종료 완료를 확인한다(GPU 메모리 해제 보장, 절대 규칙 5).
      * 강제 종료 후에도 생존 프로세스가 남으면 {@link IOException}을 던져 다음 GPU 단계 진입을 막는다.
-     * 여러 번 불러도 안전하다. 닫는 중에 앱이 끝나면 종료 훅이 여기서 기다려 JVM이 정리를 끊지 못한다(D-117).
+     * 여러 번 불러도 안전하다.
      */
     @Override
     public void close() throws IOException {
-        IOException stopFailure;
-        // 종료 훅은 프로세스 정리까지만 기다린다. HTTP 정리까지 기다리면 앱이 늦게 끝날 수 있다.
-        synchronized (this) {
-            if (closed) {
-                return;
-            }
-            // 실패해도 다시 시도하지 않는다. 그사이 PID가 재사용되면 남의 하위 프로세스를 모을 수 있다.
-            closed = true;
-            stopFailure = terminateProcessTree(name, process, trackedDescendants, shutdownGracePeriod);
+        if (!stopProcessOnce()) {
+            return;
         }
         try {
             Runtime.getRuntime().removeShutdownHook(shutdownHook);
@@ -764,6 +757,20 @@ public final class LocalServer implements Closeable {
         if (stopFailure != null) {
             throw stopFailure;
         }
+    }
+
+    /**
+     * 프로세스 정리만 한 번 하고 실패를 {@link #stopFailure}에 남긴다. 이미 정리했으면 {@code false}.
+     * 닫는 중에 앱이 끝나면 종료 훅이 여기서 기다려 JVM이 정리를 끊지 못한다(D-117).
+     */
+    private synchronized boolean stopProcessOnce() {
+        if (closed) {
+            return false;
+        }
+        // 실패해도 다시 시도하지 않는다. 그사이 PID가 재사용되면 남의 하위 프로세스를 모을 수 있다.
+        closed = true;
+        stopFailure = terminateProcessTree(name, process, trackedDescendants, shutdownGracePeriod);
+        return true;
     }
 
     private static IOException terminateProcessTree(
