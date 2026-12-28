@@ -229,11 +229,13 @@ final class ReviewEdits {
                 && !isBlank(row.ja()) && !source.isEmpty() && !RowSplitMerge.compactEquals(source, row.ja());
     }
 
-    /** 이 행의 일본어 원문. 일본어로 인식된 구간·절이 없거나 어느 절인지 모르면 빈 글이다. */
+    /** 이 행의 일본어 원문. 일본어로 인식된 구간·절이 없거나 그중 어디까지가 이 행인지 모르면 빈 글이다. */
     private static String japaneseSource(Project project, Row row, RowsResult rowsResult) {
-        return usesParentSegments(project, rowsResult)
-                ? joinJapaneseSegmentText(project, row.segIds())
-                : joinJapaneseUnitText(new RowOrigins(rowsResult).of(row).exactUnits());
+        RowOrigins origins = new RowOrigins(rowsResult);
+        if (!usesParentSegments(project, rowsResult)) {
+            return joinJapaneseUnitText(origins.of(row).exactUnits());
+        }
+        return origins.undivided(row) ? joinJapaneseSegmentText(project, row.segIds()) : "";
     }
 
     /** 부모 STT 구간 전체 폴백은 M2(1:1) 행에만 허용한다. 구조화 프로젝트에서 rows.json이나 절 대응을 잃었으면 비워 둔다. */

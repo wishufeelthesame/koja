@@ -113,6 +113,11 @@ final class RowOrigins {
         return new Origin(ids.stream().map(units::get).toList(), known, known && exact, latest, earliest);
     }
 
+    /** 나눈 적이 없는 행인지. 나눈 행은 rows.json이 없으면 구간의 어디까지가 자기 것인지 알 수 없다. */
+    boolean undivided(Row row) {
+        return parts(row).stream().allMatch(p -> p.suffix().isEmpty());
+    }
+
     private List<Part> parts(Row row) {
         String id = String.valueOf(row.id());
         if (id.contains("+") && !units.isEmpty()) {

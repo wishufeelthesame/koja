@@ -1536,10 +1536,10 @@ class ReviewEditsTest {
             assertEquals(3_000L, second.startMs(), String.join(" / ", parts));
             assertEquals(List.of(), second.flags(), String.join(" / ", parts));
         }
-        // 뒤 칸 앞머리를 지웠으면 남은 첫 단어의 시각이다.
+        // 말을 지우면 남은 첫 단어의 시각을 쓰지만, 어느 쪽에서 지웠는지 몰라 표시한다.
         Row shortened = secondOfSplit(project, 0, "안녕하세요", "대회 우승했습니다");
         assertEquals(4_000L, shortened.startMs());
-        assertEquals(List.of(), shortened.flags());
+        assertEquals(List.of(Flag.TEXT_UNSURE), shortened.flags());
     }
 
     @Test
@@ -1565,6 +1565,41 @@ class ReviewEditsTest {
         assertEquals(List.of(), unedited.flags());
     }
 
+    /** 앞 칸을 두고 뒤 칸에만 같은 말을 더하면, 앞 행의 말인지 뒤 행의 말인지 알 수 없다. */
+    @Test
+    void repeatedWordAddedToSecondTextIsMarked() {
+        Project project = oneRowProject(RowKind.LINE, "안녕하세요 네 맞습니다",
+                segment(1, "ko", "안녕하세요", 1_000, "네", 2_000, "맞습니다", 3_000));
+        Row second = secondOfSplit(project, 0, "안녕하세요 네", "네 맞습니다");
+        assertEquals(3_000L, second.startMs());
+        assertEquals(List.of(Flag.TEXT_UNSURE), second.flags());
+    }
+
+    /** 단어 시각이 없는 구간은 구간 시작이 첫 단어 시각이라고 볼 수 없다. */
+    @Test
+    void segmentWithoutWordTimesIsMarked() {
+        Project project = oneRowProject(RowKind.LINE, "앞말입니다 뒷말입니다",
+                new SttSegment(1, 1_000, 5_000, "앞말입니다", "ko", "S1", List.of(), null),
+                new SttSegment(2, 6_000, 9_000, "뒷말입니다", "ko", "S1", List.of(), null));
+        Row second = secondOfSplit(project, 1, "앞말입니다", "뒷말입니다");
+        assertEquals(6_000L, second.startMs());
+        assertEquals(List.of(Flag.TEXT_UNSURE), second.flags());
+    }
+
+    /** 구간마다 고친 것인지 말을 옮긴 것인지 알 수 없으면 막지 않고 표시한다. */
+    @Test
+    void correctingBothSidesOfSegmentBoundaryIsKeptAndMarked() {
+        Project project = oneRowProject(RowKind.LINE, "좋습니다 네 내 생각입니다",
+                segment(1, "ko", "좋습니다", 1_000, "네", 2_000), segment(2, "ko", "내", 5_000, "생각입니다", 5_500));
+        Project split = RowSplitMerge.splitRow(project, 0, 1, "좋습니다", "네네 생각입니다", null, null);
+        assertEquals("좋습니다", split.rows().get(0).ko());
+        Row second = split.rows().get(1);
+        assertEquals("네네 생각입니다", second.ko());
+        assertEquals(5_000L, second.startMs());
+        assertEquals(List.of(2), second.segIds());
+        assertEquals(List.of(Flag.TEXT_UNSURE), second.flags());
+    }
+
     @Test
     void movingTextAcrossSegmentBoundaryIsRejected() {
         Project project = oneRowProject(RowKind.LINE, "안녕하세요. 반갑습니다. 시작하겠습니다 네 좋습니다",
@@ -1572,20 +1607,30 @@ class ReviewEditsTest {
                 segment(2, "ko", "시작하겠습니다", 11_100, "네", 12_000, "좋습니다", 12_500));
         for (String[] parts : new String[][] {
                 {"안녕하세요.", "반갑습니다. 시작하겠습니다 네 좋습니다"},
-                {"안녕하세요.", "반갑슴니다 시작하겠습니다 네 좋습니다"},
                 {"안녕하세요. 반갑습니다. 시작하겠습니다", "네 좋습니다"},
                 {"안녕하세요. 반갑습니다. 시작하겠습니다 네", "좋습니다"}}) {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                     () -> secondOfSplit(project, 1, parts[0], parts[1]), String.join(" / ", parts));
             assertEquals(RowSplitMerge.TEXT_CROSSES_SEGMENTS, e.getMessage());
         }
+        // 옮기면서 고치면 교정과 가릴 수 없어 나누고 표시한다.
+        for (String[] parts : new String[][] {
+                {"안녕하세요.", "반갑슴니다 시작하겠습니다 네 좋습니다"},
+                {"안녕하세요. 반갑슴니다. 시작하겠습니다", "네 좋습니다"}}) {
+            assertEquals(List.of(Flag.TEXT_UNSURE), secondOfSplit(project, 1, parts[0], parts[1]).flags(), parts[1]);
+        }
 
         Project question = oneRowProject(RowKind.QUESTION_JA, "こんにちは 今日の試合は どうでしたか",
                 segment(1, "ja", "こんにちは", 1_000, "今日の試合は", 2_000), segment(2, "ja", "どうでしたか", 5_000));
         assertThrows(IllegalArgumentException.class, () -> RowSplitMerge.splitRow(
                 question, 0, 1, null, null, "こんにちは", "今日の試合は どうでしたか"));
-        assertEquals(List.of(2), RowSplitMerge.splitRow(
-                question, 0, 1, null, null, "こんにちは 今日の試合わ", "どうでしたか?").rows().get(1).segIds());
+        Row corrected = RowSplitMerge.splitRow(
+                question, 0, 1, null, null, "こんにちは 今日の試合わ", "どうでしたか?").rows().get(1);
+        assertEquals(List.of(2), corrected.segIds());
+        assertEquals(List.of(), corrected.flags());
+        // 일본어 질문은 시각이 없지만 구간이 어긋났을 수 있어 똑같이 표시한다.
+        assertEquals(List.of(Flag.TEXT_UNSURE), RowSplitMerge.splitRow(
+                question, 0, 1, null, null, "こんにちは", "今日の試合わ どうでしたか").rows().get(1).flags());
     }
 
     @Test
@@ -1596,19 +1641,23 @@ class ReviewEditsTest {
         for (String[] parts : new String[][] {
                 {"안녕하세요 반갑습니다 네", "네 생각은 다릅니다"},
                 {"안녕하세요 반갑습니다 네에", "네 생각은 다릅니다"},
-                {"안녕하세요 반갑습니다", "네 생각은 다릅니다"},
                 {"안녕하세요, 여러분. 반갑슴니다 네.", "네, 제 생각은 달라요."},
-                {"네", "네 생각은 다릅니다"},
-                {"처음부터 다시 쓴 앞 문장입니다", "네 생각은 다릅니다"}}) {
+                {"네", "네 생각은 다릅니다"}}) {
             Row second = secondOfSplit(project, 1, parts[0], parts[1]);
             assertEquals(11_100L, second.startMs(), String.join(" / ", parts));
             assertEquals(List.of(), second.flags(), String.join(" / ", parts));
             assertEquals(List.of(2), second.segIds());
         }
-        // 뒤 칸까지 다시 쓰면 어느 단어부터인지 알 수 없지만 막지는 않는다.
-        Row rewritten = secondOfSplit(project, 1, "앞을 모두 다시 씀", "뒤도 새로 적은 아주 긴 다른 문장으로 바꿈");
-        assertEquals(List.of(Flag.TEXT_UNSURE), rewritten.flags());
-        assertEquals(List.of(2), rewritten.segIds());
+        // 지우거나 다시 써서 어느 `네`부터인지 알 수 없으면 표시하지만 막지는 않는다. 시각은 고른 구간 안에서 고른다.
+        for (String[] parts : new String[][] {
+                {"안녕하세요 반갑습니다", "네 생각은 다릅니다"},
+                {"처음부터 다시 쓴 앞 문장입니다", "네 생각은 다릅니다"},
+                {"앞을 모두 다시 씀", "뒤도 새로 적은 아주 긴 다른 문장으로 바꿈"}}) {
+            Row marked = secondOfSplit(project, 1, parts[0], parts[1]);
+            assertEquals(List.of(Flag.TEXT_UNSURE), marked.flags(), String.join(" / ", parts));
+            assertTrue(marked.startMs() >= 11_100L, String.join(" / ", parts));
+            assertEquals(List.of(2), marked.segIds());
+        }
     }
 
     @Test
@@ -1678,6 +1727,26 @@ class ReviewEditsTest {
         Row unknown = ReviewEdits.setRowKind(korean, 0, RowKind.QUESTION_JA, null, true).rows().getFirst();
         assertEquals("よろしくお願いします", unknown.ja());
         assertEquals(List.of(Flag.TEXT_UNSURE), unknown.flags());
+    }
+
+    /** 구조화 전에 나눈 행은 구간의 어디까지가 자기 것인지 몰라, 구간 전문을 원문으로 보지 않는다. */
+    @Test
+    void changingSplitRowToQuestionJaKeepsItsOwnJapanese() {
+        SttSegment seg = new SttSegment(1, 1_000, 6_000, "最初の質問 次の質問", "ja", "S1",
+                List.of(new Word(1_000, 2_000, "最初の質問"), new Word(4_000, 5_000, "次の質問")),
+                new KoCandidate("첫 질문 다음 질문", List.of(new Word(1_000, 1_500, "첫"), new Word(1_500, 2_000, "질문"),
+                        new Word(4_000, 4_500, "다음"), new Word(4_500, 5_000, "질문"))));
+        Project project = ReviewEdits.setRowJa(
+                oneRowProject(RowKind.LINE, "첫 질문 다음 질문", seg), 0, "最初の質問 次の質問");
+        Project split = RowSplitMerge.splitRow(project, 0, 0, "첫 질문", "다음 질문", "最初の質問", "次の質問");
+        // 앞 행을 지워 구간을 혼자 쓰게 돼도 나눈 행이다.
+        for (Project p : List.of(split, with(split, List.of(split.rows().get(1))))) {
+            int last = p.rows().size() - 1;
+            assertFalse(ReviewEdits.replacesJa(p, last, RowKind.QUESTION_JA, null));
+            Row question = ReviewEdits.setRowKind(p, last, RowKind.QUESTION_JA, null, true).rows().get(last);
+            assertEquals("次の質問", question.ja());
+            assertEquals(List.of(Flag.TEXT_UNSURE), question.flags());
+        }
     }
 
     /** 시각·화자·한국어가 비어 있어도 일본어가 바뀌면 묻지 않고 바꾸지 않는다. */
