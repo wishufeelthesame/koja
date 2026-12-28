@@ -158,11 +158,11 @@ public final class KojaApp extends Application {
                 error("저장할 수 없습니다", e);
                 return;
             }
-            if (result.proxyEncoder() == null) {
-                Alert alert = new Alert(Alert.AlertType.WARNING,
-                        "검수 화면은 원본 영상을 재생합니다. 원본 형식에 따라 재생되지 않을 수 있습니다.\n\n" + result.proxyError());
+            String warning = ImportDialog.warning(result);
+            if (!warning.isEmpty()) {
+                Alert alert = new Alert(Alert.AlertType.WARNING, warning);
                 alert.initOwner(stage);
-                alert.setHeaderText("프록시 영상을 만들지 못했습니다");
+                alert.setHeaderText("가져왔지만 확인할 것이 있습니다");
                 alert.showAndWait();
             }
             show(project, file, stamp);
