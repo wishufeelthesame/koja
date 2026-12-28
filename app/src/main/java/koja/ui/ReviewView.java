@@ -82,6 +82,8 @@ final class ReviewView extends SplitPane {
     private boolean dirty;
     private boolean syncing;
     private ReviewCells.EditCell activeCell;
+    /** 창을 좁힐 때 영상이 양보하는 한도. 재생 단추와 시각이 잘리지 않는 너비다. */
+    private static final double VIDEO_YIELD_LIMIT = 150;
     // 영상 쪽 비율과 그 비율을 정한 때의 창 너비. 사용자가 분할선을 끌어 옮기면 바뀐다.
     private double videoShare = 0.3;
     private double shareWidth;
@@ -128,8 +130,12 @@ final class ReviewView extends SplitPane {
                 if (shareWidth == 0) {
                     shareWidth = width;
                 }
-                double video = Math.min(videoShare * width, videoShare * shareWidth + (width - shareWidth) / 2);
-                setDividerPositions(Math.max(0, video / width));
+                double video = videoShare * width;
+                if (width < shareWidth) {
+                    double yielded = videoShare * shareWidth - (shareWidth - width) / 2;
+                    video = Math.min(video, Math.max(VIDEO_YIELD_LIMIT, yielded));
+                }
+                setDividerPositions(video / width);
                 super.layoutChildren();
             }
         } finally {

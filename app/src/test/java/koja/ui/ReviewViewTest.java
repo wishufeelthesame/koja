@@ -591,6 +591,7 @@ class ReviewViewTest {
 
     /** 도구 막대 단추 글자가 줄임표 없이 그려졌는지. getText()는 잘려도 원래 글이라 실제로 그린 글을 본다. */
     private void assertToolbarTextShown() {
+        assertEquals("재생", ((Text) button("재생").lookup(".text")).getText());
         for (String text : List.of("화자 편집… (미확인 1)", "분리…", "아래와 병합", "숨기기", "플래그")) {
             Labeled button = view.lookupAll("*").stream()
                     .filter(n -> n instanceof ButtonBase b && text.equals(b.getText())).map(n -> (Labeled) n)
@@ -665,24 +666,31 @@ class ReviewViewTest {
         });
     }
 
-    @Test
-    void draggedVideoShareIsKept() throws Exception {
+    private void dragDivider(double by) throws Exception {
         fx(() -> {
             Node divider = view.lookup(".split-pane-divider");
             Bounds b = divider.localToScene(divider.getBoundsInLocal());
             for (EventType<MouseEvent> type : List.of(MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_DRAGGED, MouseEvent.MOUSE_RELEASED)) {
-                double x = b.getCenterX() + (type == MouseEvent.MOUSE_PRESSED ? 0 : 128);
+                double x = b.getCenterX() + (type == MouseEvent.MOUSE_PRESSED ? 0 : by);
                 Event.fireEvent(divider, new MouseEvent(type, x, b.getCenterY(), x, b.getCenterY(), MouseButton.PRIMARY, 1,
                         false, false, false, false, type != MouseEvent.MOUSE_RELEASED, false, false, false, false, false, null));
             }
             return null;
         });
         settle();
+    }
+
+    @Test
+    void draggedVideoShareIsKept() throws Exception {
+        dragDivider(128);
         assertEquals(0.4, videoShare(), 0.005);
         for (int w = 1280; w >= 620; w -= 33) {
             resize(w);
         }
         resize(1280);
         assertEquals(0.4, videoShare(), 0.005);
+        dragDivider(256);
+        resize(1920);
+        assertEquals(0.6, videoShare(), 0.005);
     }
 }
