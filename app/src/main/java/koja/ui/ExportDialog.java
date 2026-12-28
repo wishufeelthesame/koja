@@ -362,7 +362,8 @@ final class ExportDialog {
 
     /**
      * 창들이 닫히지 않게 하고 닫으려 하면 대신 onClose를 부른다. 돌려준 것을 부르면 풀린다.
-     * 맥의 Cmd+Q는 모든 창에 닫기를 요청한다. 진행 창만 막으면 부모 창이 닫히며 앱이 끝나 만든 시트가 남는다(D-103).
+     * 맥의 Cmd+Q는 모든 창에 닫기를 요청한다. 진행 창만 막으면 부모 창이 닫히며 앱이 끝나
+     * 만든 시트나 가져오던 임시 파일이 남는다(D-103).
      */
     static Runnable holdOpen(Runnable onClose, Window... windows) {
         EventHandler<WindowEvent> hold = e -> {

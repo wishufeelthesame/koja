@@ -40,6 +40,15 @@ public final class Ffmpeg {
         return h264Encoders(System.getProperty("os.name"));
     }
 
+    /** AV1 입력 앞에 붙일 옵션. 맥 설치판 ffmpeg에는 AV1 소프트웨어 디코더가 없고 윈도우 설치판에는 있다(D-116). */
+    public static List<String> av1Decode() {
+        return av1Decode(System.getProperty("os.name"));
+    }
+
+    static List<String> av1Decode(String osName) {
+        return osName.toLowerCase(Locale.ROOT).contains("mac") ? List.of("-hwaccel", "videotoolbox") : List.of();
+    }
+
     static List<String> h264Encoders(String osName) {
         String os = osName.toLowerCase(Locale.ROOT);
         if (os.contains("mac")) {

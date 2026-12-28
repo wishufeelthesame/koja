@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -280,6 +281,28 @@ class GoogleAuthTest {
                 () -> auth(Duration.ofMillis(300)).authorize(uri -> {}, Duration.ofSeconds(5), false)));
         assertTrue(e.getMessage().contains("시간이 지났습니다"), e.getMessage());
         assertEquals("rt1", store.map.get(GoogleAuth.refreshKey("cid")));
+    }
+
+    /** 오프라인이면 예외 이름이 아니라 할 일을 알리고 로그인은 남긴다. */
+    @Test
+    void offlineSaysToCheckTheNetworkAndKeepsLogin() {
+        store.put(GoogleAuth.refreshKey("cid"), "rt1");
+        tokenServer.stop(0);
+        IOException e = assertThrows(IOException.class, () -> auth.authorize(uri -> {}, Duration.ofSeconds(5), false));
+        assertTrue(e.getMessage() != null && e.getMessage().contains("인터넷 연결을 확인"), String.valueOf(e));
+        assertEquals("rt1", store.map.get(GoogleAuth.refreshKey("cid")));
+    }
+
+    /** 연결은 됐는데 다른 이유로 실패하면 그 이유도 화면에 나와야 한다. */
+    @Test
+    void brokenTokenResponseKeepsTheCause() {
+        store.put(GoogleAuth.refreshKey("cid"), "rt1");
+        tokenServer.removeContext("/token");
+        tokenServer.createContext("/token", HttpExchange::close);
+        IOException e = assertThrows(IOException.class, () -> auth.authorize(uri -> {}, Duration.ofSeconds(5), false));
+        String cause = e.getCause().getMessage();
+        assertFalse(cause == null || cause.isBlank(), String.valueOf(e.getCause()));
+        assertTrue(e.getMessage().contains(cause), e.getMessage());
     }
 
     @Test

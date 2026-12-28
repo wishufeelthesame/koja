@@ -17,7 +17,7 @@ public final class FileMoves {
     private static final Duration PATIENCE = Duration.ofSeconds(1);
 
     @FunctionalInterface
-    interface Move {
+    public interface Move {
         void run() throws IOException;
     }
 
@@ -32,7 +32,8 @@ public final class FileMoves {
         retry(() -> Files.move(from, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE), patience);
     }
 
-    static void retry(Move move, Duration patience) throws IOException {
+    /** 잠긴 것으로 보이는 실패만 patience 동안 다시 시도한다. 이름 바꾸기와 삭제에 쓴다. */
+    public static void retry(Move move, Duration patience) throws IOException {
         long start = System.nanoTime();
         for (long wait = 50; ; wait = Math.min(wait * 2, 1_000)) {
             try {

@@ -6,10 +6,13 @@ import java.util.List;
 import java.util.OptionalLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /** ffmpeg 인자 조립과 출력 해석. 프로세스를 띄우지 않는 순수 로직만 둔다. */
 final class FfmpegArgs {
     private static final Pattern DURATION = Pattern.compile("Duration: (\\d+):(\\d{2}):(\\d{2})\\.(\\d+)");
+    /** "  Stream #0:1[0x2](kor): Audio: aac …". 1번은 트랙 번호, 2번은 종류, 3번은 코덱. */
+    private static final Pattern STREAM = Pattern.compile("^\\s*Stream #0:(\\d+)\\S*: (Audio|Video): (\\w+)");
 
     private FfmpegArgs() {}
 
@@ -29,9 +32,10 @@ final class FfmpegArgs {
         return args;
     }
 
-    /** 검수 재생용: 720p(작으면 그대로) H.264, 1초마다 키프레임, AAC. 오디오가 없어도 만든다. */
-    static List<String> proxy(String ffmpeg, Path source, Path out, String encoder) {
+    /** 검수 재생용: 720p(작으면 그대로) H.264, 1초마다 키프레임, AAC. 오디오가 없어도 만든다. decode는 입력 앞에 붙일 옵션. */
+    static List<String> proxy(String ffmpeg, List<String> decode, Path source, Path out, String encoder) {
         List<String> args = head(ffmpeg, source);
+        args.addAll(args.indexOf("-i"), decode);
         args.addAll(List.of("-map", "0:v:0", "-map", "0:a:0?",
                 "-vf", "scale=-2:min(720\\,ih)", "-pix_fmt", "yuv420p",
                 "-c:v", encoder, "-b:v", "2500k",
@@ -65,6 +69,26 @@ final class FfmpegArgs {
         long ms = ((Long.parseLong(m.group(1)) * 60 + Long.parseLong(m.group(2))) * 60
                 + Long.parseLong(m.group(3))) * 1000 + Long.parseLong(frac);
         return OptionalLong.of(ms);
+    }
+
+    /** 입력 정보 줄에서 센 오디오 트랙 수. TS는 프로그램마다 같은 트랙을 다시 적으므로 번호로 센다. */
+    static int audioTracks(List<String> log) {
+        return (int) streams(log).filter(m -> m.group(2).equals("Audio")).map(m -> m.group(1)).distinct().count();
+    }
+
+    /** 프록시로 만들 첫 영상 트랙이 AV1인지. */
+    static boolean av1(List<String> log) {
+        return streams(log).filter(m -> m.group(2).equals("Video")).findFirst()
+                .filter(m -> m.group(3).equals("av1")).isPresent();
+    }
+
+    private static Stream<Matcher> streams(List<String> log) {
+        return log.stream().map(STREAM::matcher).filter(Matcher::find);
+    }
+
+    /** 파일이 중간에 끊겼다는 MP4·MOV와 MKV·WebM 로그. ffmpeg는 이때도 종료 코드 0으로 끝난다(D-116). */
+    static boolean truncated(String line) {
+        return line.startsWith("[") && (line.endsWith(": partial file") || line.contains("] File ended prematurely"));
     }
 
     /** -progress 의 "out_time_us=123" 줄 → 밀리초. 다른 줄이나 "N/A"는 -1. */
