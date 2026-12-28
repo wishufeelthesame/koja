@@ -22,7 +22,9 @@ import javafx.geometry.Orientation;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBase;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.Labeled;
 import javafx.scene.control.ScrollBar;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableRow;
@@ -35,9 +37,11 @@ import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.PickResult;
+import javafx.scene.text.Text;
 import koja.core.Project;
 import koja.core.Project.Row;
 import koja.core.Project.RowKind;
+import koja.core.Project.Speaker;
 import koja.core.Project.SttSegment;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -583,5 +587,102 @@ class ReviewViewTest {
             assertFalse(scrollBar(Orientation.HORIZONTAL).isVisible());
             return null;
         });
+    }
+
+    /** 도구 막대 단추 글자가 줄임표 없이 그려졌는지. getText()는 잘려도 원래 글이라 실제로 그린 글을 본다. */
+    private void assertToolbarTextShown() {
+        for (String text : List.of("화자 편집… (미확인 1)", "분리…", "아래와 병합", "숨기기", "플래그")) {
+            Labeled button = view.lookupAll("*").stream()
+                    .filter(n -> n instanceof ButtonBase b && text.equals(b.getText())).map(n -> (Labeled) n)
+                    .findFirst().orElseThrow(() -> new AssertionError(text));
+            assertEquals(text, ((Text) button.lookup(".text")).getText());
+            Bounds b = button.localToScene(button.getBoundsInLocal());
+            assertTrue(b.getMaxX() <= view.getWidth() && b.getMaxY() <= table.localToScene(0, 0).getY(), text);
+        }
+    }
+
+    private double buttonY(String text) {
+        Button button = button(text);
+        return button.localToScene(button.getBoundsInLocal()).getMinY();
+    }
+
+    @Test
+    void toolbarTextStaysReadableWhenNarrow() throws Exception {
+        fx(() -> {
+            Project shown = project(60, "원문");
+            view.show(new Project(shown.version(), shown.source(), shown.meta(), null,
+                    List.of(new Speaker("S1", "화자 미확인 1", false)), List.of(), shown.rows(), List.of(), null, Map.of()),
+                    dir.resolve("project.json"));
+            return null;
+        });
+        settle();
+        fx(() -> {
+            assertToolbarTextShown();
+            assertEquals(buttonY("화자 편집… (미확인 1)"), buttonY("숨기기"));
+            return null;
+        });
+        resize(620);
+        fx(() -> {
+            assertToolbarTextShown();
+            return null;
+        });
+    }
+
+    private double videoShare() throws Exception {
+        return fx(() -> view.getDividerPositions()[0]);
+    }
+
+    @Test
+    void videoShareReturnsAfterNarrowing() throws Exception {
+        assertEquals(0.3, videoShare(), 0.005);
+        resize(620);
+        // 좁은 채로 화면이 다시 배치돼도 좁아진 비율을 기억하지 않는다.
+        fx(() -> {
+            click(1, KO);
+            view.requestLayout();
+            return null;
+        });
+        settle();
+        resize(1280);
+        assertEquals(0.3, videoShare(), 0.005);
+        // 창 가장자리를 끌면 너비가 조금씩 바뀐다.
+        for (int w = 1280; w >= 620; w -= 33) {
+            resize(w);
+        }
+        for (int w = 620; w <= 1280; w += 33) {
+            resize(w);
+        }
+        resize(1280);
+        assertEquals(0.3, videoShare(), 0.005);
+        resize(1920);
+        assertEquals(0.3, videoShare(), 0.005);
+        // 조금 좁힐 때는 영상이 양보해 플래그 열이 스크롤 없이 보인다.
+        resize(900);
+        fx(() -> {
+            assertTrue(flagVisible());
+            assertFalse(scrollBar(Orientation.HORIZONTAL).isVisible());
+            return null;
+        });
+    }
+
+    @Test
+    void draggedVideoShareIsKept() throws Exception {
+        fx(() -> {
+            Node divider = view.lookup(".split-pane-divider");
+            Bounds b = divider.localToScene(divider.getBoundsInLocal());
+            for (EventType<MouseEvent> type : List.of(MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_DRAGGED, MouseEvent.MOUSE_RELEASED)) {
+                double x = b.getCenterX() + (type == MouseEvent.MOUSE_PRESSED ? 0 : 128);
+                Event.fireEvent(divider, new MouseEvent(type, x, b.getCenterY(), x, b.getCenterY(), MouseButton.PRIMARY, 1,
+                        false, false, false, false, type != MouseEvent.MOUSE_RELEASED, false, false, false, false, false, null));
+            }
+            return null;
+        });
+        settle();
+        assertEquals(0.4, videoShare(), 0.005);
+        for (int w = 1280; w >= 620; w -= 33) {
+            resize(w);
+        }
+        resize(1280);
+        assertEquals(0.4, videoShare(), 0.005);
     }
 }
