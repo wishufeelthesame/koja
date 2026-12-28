@@ -345,10 +345,12 @@ public final class EngineStore implements AutoCloseable {
 
     /** 새 엔진을 놓지 못하면 이전 엔진을 되돌린다. 되돌리기도 막히면 백업({@code .old-})을 남겨 다음 설치에 맡긴다. */
     static void swap(Path stage, Path target, Path old) throws IOException {
-        // target이 없으면 old가 하나 남은 이전 엔진일 수 있다. 새 엔진을 놓은 뒤에만 지운다.
-        if (Files.exists(target)) {
+        // target이 없거나 빈 폴더면 old가 하나 남은 이전 엔진일 수 있다. 새 엔진을 놓은 뒤에만 지운다.
+        if (Files.isRegularFile(target.resolve(MARKER))) {
             deleteTree(old);
             FileMoves.replace(target, old, LOCK_PATIENCE);
+        } else {
+            FileMoves.retry(() -> Files.deleteIfExists(target), LOCK_PATIENCE);
         }
         try {
             FileMoves.replace(stage, target, LOCK_PATIENCE);

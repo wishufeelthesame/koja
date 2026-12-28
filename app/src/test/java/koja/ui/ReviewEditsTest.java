@@ -1306,6 +1306,112 @@ class ReviewEditsTest {
         assertEquals(4_150L, RowSplitMerge.splitRow(m2, 1, 0, "안녕", "하세요.", null, null).rows().get(2).startMs());
     }
 
+    /** 교정한 병합 행을 나눴다 병합할 때마다 같은 출처가 겹쳐 쌓여 ID가 두 배가 됐다(D-114). */
+    @Test
+    void splittingAndMergingEditedRowAgainAndAgainKeepsIdShort() {
+        // rows.json이 없는 프로젝트도 같다.
+        for (RowsResult rows : Arrays.asList(clauseRows(), null)) {
+            Project p = ReviewEdits.setRowKo(RowSplitMerge.mergeRows(clauseProject(), 0, rows), 0, "고친 앞말 고친 뒷말");
+            RowOrigins.Origin origin = null;
+            for (int i = 0; i < 10; i++) {
+                Project split = RowSplitMerge.splitRow(p, 0, 0, "고친 앞말", "고친 뒷말", null, null, rows);
+                assertUniqueShortIds(split);
+                assertEquals(List.of("고친 앞말", "고친 뒷말", "사 아"), split.rows().stream().map(Row::ko).toList());
+                p = RowSplitMerge.mergeRows(split, 0, rows);
+                assertUniqueShortIds(p);
+                Row merged = p.rows().getFirst();
+                assertEquals("고친 앞말 고친 뒷말", merged.ko());
+                assertEquals(4_000L, merged.startMs());
+                assertEquals(List.of(2), merged.segIds());
+                RowOrigins.Origin now = new RowOrigins(rows).of(merged);
+                assertEquals(origin == null ? now : origin, now);
+                origin = now;
+            }
+            assertEquals(rows == null ? List.of() : List.of(1, 3), origin.units().stream().map(Unit::id).toList());
+        }
+    }
+
+    private static void assertUniqueShortIds(Project project) {
+        List<String> ids = project.rows().stream().map(Row::id).toList();
+        assertEquals(ids.size(), Set.copyOf(ids).size(), ids::toString);
+        assertTrue(ids.stream().allMatch(id -> id.length() <= 20), ids::toString);
+    }
+
+    /** D-114 전 버전이 이미 길게 저장한 ID도 같은 절로 읽고, 다시 나누거나 병합하면 짧아진다. */
+    @Test
+    void projectSavedWithLongRowIdOpensAndShrinksWhenEdited() throws IOException {
+        RowsResult rows = clauseRows();
+        String id = "r1.r2";
+        for (int i = 0; i < 10; i++) {
+            id = id.replaceAll("(?=\\.|$)", "~1") + "." + id.replaceAll("(?=\\.|$)", "~2");
+        }
+        assertTrue(id.length() > 40_000);
+        Path file = tmp.resolve(ProjectFiles.PROJECT);
+        ProjectStore.save(with(clauseProject(), List.of(
+                new Row(id, RowKind.LINE, 4_000L, "S1", "고친 앞말 고친 뒷말", null, List.of(2), List.of()),
+                clauseProject().rows().getLast())), file);
+        Project loaded = ProjectStore.load(file);
+        RowOrigins origins = new RowOrigins(rows);
+        RowOrigins.Origin origin = origins.of(loaded.rows().getFirst());
+        assertEquals(List.of(1, 3), origin.units().stream().map(Unit::id).toList());
+        assertEquals(Arrays.asList(null, 2, null), hiddenUnits(loaded, rows));
+
+        Project edited = ReviewEdits.setRowKo(loaded, 0, "또 고친 앞말 또 고친 뒷말");
+        assertUniqueShortIds(RowSplitMerge.mergeRows(edited, 0, rows));
+        Project split = RowSplitMerge.splitRow(edited, 0, 0, "또 고친 앞말", "또 고친 뒷말", null, null, rows);
+        assertUniqueShortIds(split);
+        Project merged = RowSplitMerge.mergeRows(split, 0, rows);
+        assertUniqueShortIds(merged);
+        assertEquals("또 고친 앞말 또 고친 뒷말", merged.rows().getFirst().ko());
+        assertEquals(origin, origins.of(merged.rows().getFirst()));
+    }
+
+    /** 합친 ID가 병합으로 없어질 행의 ID와 같아도 번호를 붙이지 않는다. 붙이면 온전한 절이 일부만 든 것으로 바뀐다. */
+    @Test
+    void mergedIdMayReuseIdOfMergedRow() {
+        RowsResult rows = clauseRows(List.of(new UnitRow("r1", RowKind.LINE, List.of(1), List.of()),
+                new UnitRow("r2", RowKind.LINE, List.of(2, 3), List.of()), new UnitRow("r3", RowKind.LINE, List.of(4), List.of())), List.of());
+        Project p = with(clauseProject(), List.of(
+                new Row("r1_1_2", RowKind.LINE, 4_000L, "S1", "가", null, List.of(2), List.of()),
+                new Row("r1_1.r2", RowKind.LINE, 4_200L, "S1", "나 다 라 마 바", null, List.of(2), List.of()),
+                clauseProject().rows().getLast()));
+        Row merged = RowSplitMerge.mergeRows(p, 0, rows).rows().getFirst();
+        assertEquals("r1_1.r2", merged.id());
+        assertEquals(3, new RowOrigins(rows).of(merged).latest());
+    }
+
+    /** 나눈 뒤 행의 ID가 나누기 전 행의 ID와 같아도 번호를 붙이지 않는다. 붙이면 온전한 r2가 일부로 바뀌어 순서가 틀린 병합을 막지 못한다. */
+    @Test
+    void splitIdMayReuseIdOfSplitRow() {
+        String[] texts = {"가 나 다 라", "마", "바", "사"};
+        List<Unit> units = new ArrayList<>();
+        for (int i = 0; i < texts.length; i++) {
+            List<Word> words = new ArrayList<>();
+            for (String w : texts[i].split(" ")) {
+                long at = 4_000 + 500 * i + 100 * words.size();
+                words.add(new Word(at, at + 50, w));
+            }
+            units.add(new Unit(i + 1, 2, words.getFirst().startMs(), words.getLast().endMs(), "ko", "S1", texts[i], words, null));
+        }
+        RowsResult rows = new RowsResult(StageStore.CURRENT_VERSION, "llm", VideoType.FREE, Map.of(), units,
+                List.of(new UnitRow("r1", RowKind.LINE, List.of(1), List.of()),
+                        new UnitRow("r2", RowKind.LINE, List.of(2, 4), List.of())), List.of(3));
+        Project p = RowSplitMerge.mergeRows(with(clauseProject(), List.of(
+                new Row("r1", RowKind.LINE, 4_000L, "S1", "가 나 다 라", null, List.of(2), List.of()),
+                new Row("r2", RowKind.LINE, 4_500L, "S1", "마 사", null, List.of(2), List.of()))), 0, rows);
+        String[] rest = {"가", "나", "다", "라 마 사"};
+        for (int i = 0; i < 3; i++) {
+            p = RowSplitMerge.splitRow(p, i, 0, rest[i],
+                    String.join(" ", Arrays.copyOfRange(rest, i + 1, rest.length)), null, null, rows);
+        }
+        assertEquals(List.of(rest), p.rows().stream().map(Row::ko).toList());
+        assertUniqueShortIds(p);
+        assertEquals(4, new RowOrigins(rows).of(p.rows().getLast()).latest());
+        // 그대로 병합하면 `라 마 사 바`가 된다.
+        Row restored = new Row("ru3", RowKind.LINE, 5_000L, "S1", "바", null, List.of(2), List.of());
+        assertEquals(RowSplitMerge.OUT_OF_ORDER_MERGE, RowSplitMerge.mergeBlockedReason(p.rows().getLast(), restored, rows));
+    }
+
     @Test
     void splittingMergedRowAtSegmentBoundaryRestoresEachOrigin() {
         RowsResult rows = clauseRows();
