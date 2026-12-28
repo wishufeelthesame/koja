@@ -1,15 +1,19 @@
 package koja.ui;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.SequencedMap;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import koja.core.Project;
 import koja.core.Project.Flag;
 import koja.core.Project.Row;
@@ -32,8 +36,32 @@ final class RowSplitMerge {
             String secondKo,
             String firstJa,
             String secondJa,
-            Long secondStartMs,
+            SecondStart secondStart,
             boolean textPreservedFromRow) {}
+
+    /** 뒤 행의 시작 시각. exact가 false면 뒤 본문이 STT의 어느 단어부터인지 확실하지 않아 추정한 값이다(D-115). */
+    record SecondStart(Long startMs, boolean exact) {}
+
+    /** 비교용으로 다듬은 STT 단어({@link #letters}). timed가 거짓이면 단어 시각이 없어 구간이나 절 전체를 한 단어로 본 것이다. */
+    private record SpokenWord(long startMs, String letters, boolean timed) {}
+
+    /** 이 행이 가진 STT 단어와, 그중 고른 구간 경계보다 앞에 있는 단어 수. */
+    private record Spoken(List<SpokenWord> words, int boundary) {
+        List<String> texts() {
+            return words.stream().map(SpokenWord::letters).toList();
+        }
+
+        String before() {
+            return String.join("", texts().subList(0, boundary));
+        }
+
+        String after() {
+            return String.join("", texts().subList(boundary, words.size()));
+        }
+    }
+
+    /** 시각이 없는 일본어 질문 행. */
+    private static final SecondStart NO_START = new SecondStart(null, true);
 
     private RowSplitMerge() {}
 
@@ -49,11 +77,11 @@ final class RowSplitMerge {
         }
         if (row.kind() == RowKind.QUESTION_JA) {
             String[] jaParts = splitTextNear(row.ja(), 0.5);
-            return new SplitPlan(0, null, null, jaParts[0], jaParts[1], null, false);
+            return new SplitPlan(0, null, null, jaParts[0], jaParts[1], NO_START, false);
         }
         String[] koParts = splitTextNear(row.ko(), 0.5);
         String[] jaParts = ReviewEdits.isBlank(row.ja()) ? new String[] { row.ja(), null } : splitTextNear(row.ja(), 0.5);
-        Long secondStart = estimateSecondStartMs(project, row, 0, koParts[0], koParts[1], rowsResult);
+        SecondStart secondStart = findSecondStart(project, row, 0, koParts[0], koParts[1], rowsResult);
         return new SplitPlan(0, koParts[0], koParts[1], jaParts[0], jaParts[1], secondStart, false);
     }
 
@@ -90,11 +118,11 @@ final class RowSplitMerge {
             if (!ReviewEdits.isBlank(fullJa) && compactEquals(fullJa, row.ja())) {
                 // STT 원문은 경계 글자 수 계산에만 쓰고 실제 텍스트는 교정한 띄어쓰기를 유지한 현재 행에서 자른다.
                 String[] sliced = sliceAfterCompactChars(row.ja(), compactLength(leftJa));
-                return new SplitPlan(segSplitIndex, null, null, sliced[0], sliced[1], null, false);
+                return new SplitPlan(segSplitIndex, null, null, sliced[0], sliced[1], NO_START, false);
             }
             double ratio = splitRatio(leftJa, rightJa, segSplitIndex, row.segIds().size());
-            String[] parts = splitTextNear(row.ja(), ratio);
-            return new SplitPlan(segSplitIndex, null, null, parts[0], parts[1], null, true);
+            String[] parts = splitCorrectedText(row.ja(), ratio, spoken(project, row, segSplitIndex, rowsResult));
+            return new SplitPlan(segSplitIndex, null, null, parts[0], parts[1], NO_START, true);
         }
         String leftKo = rowKo(project, row, firstSegs, unitLeft, unitRight, rowsResult);
         String rightKo = rowKo(project, row, secondSegs, unitRight, unitLeft, rowsResult);
@@ -108,13 +136,13 @@ final class RowSplitMerge {
             secondKo = sliced[1];
         } else {
             double ratio = splitRatio(leftKo, rightKo, segSplitIndex, row.segIds().size());
-            String[] parts = splitTextNear(row.ko(), ratio);
+            String[] parts = splitCorrectedText(row.ko(), ratio, spoken(project, row, segSplitIndex, rowsResult));
             firstKo = parts[0];
             secondKo = parts[1];
         }
         double jaRatio = splitRatio(firstKo, secondKo, segSplitIndex, row.segIds().size());
         String[] jaParts = ReviewEdits.isBlank(row.ja()) ? new String[] { row.ja(), null } : splitTextNear(row.ja(), jaRatio);
-        Long secondStart = estimateSecondStartMs(project, row, segSplitIndex, firstKo, secondKo, rowsResult);
+        SecondStart secondStart = findSecondStart(project, row, segSplitIndex, firstKo, secondKo, rowsResult);
         return new SplitPlan(segSplitIndex, firstKo, secondKo, jaParts[0], jaParts[1], secondStart, !exactMatch);
     }
 
@@ -131,8 +159,8 @@ final class RowSplitMerge {
 
     /**
      * 선택한 행을 앞·뒤 두 행으로 나눈다.
-     * 복수 구간 행이면 segSplitIndex로 segIds를 나누고 뒤 행 시각은 뒤 첫 구간(rows.json이 있으면 비무시 절) STT 단어 시각에서 가져온다.
-     * 단일 구간(또는 구간 없음) 행이면 두 행이 원래 segIds를 공유하며, 현재 행 startMs의 단어부터 세어 뒤 행 시각을 맞춘다.
+     * 복수 구간 행이면 segSplitIndex로 segIds를 나누고, 단일 구간(또는 구간 없음) 행이면 두 행이 원래 segIds를 공유한다.
+     * 뒤 행 시각은 뒤 본문이 시작하는 STT 단어의 시각이다. 그 단어를 확실히 찾지 못하면 뒤 행에 TEXT_UNSURE를 단다(D-115).
      */
     static Project splitRow(
             Project project,
@@ -157,7 +185,13 @@ final class RowSplitMerge {
             secondSegIds = row.segIds();
         }
         boolean questionJa = row.kind() == RowKind.QUESTION_JA;
-        Long secondStart = questionJa ? null : estimateSecondStartMs(project, row, segSplitIndex, firstKo, secondKo, rowsResult);
+        String firstText = questionJa ? firstJa : firstKo;
+        String secondText = questionJa ? secondJa : secondKo;
+        if (row.segIds().size() >= 2
+                && movedAcrossBoundary(spoken(project, row, segSplitIndex, rowsResult), firstText, secondText)) {
+            throw new IllegalArgumentException(TEXT_CROSSES_SEGMENTS);
+        }
+        SecondStart secondStart = findSecondStart(project, row, segSplitIndex, firstText, secondText, rowsResult);
         String ko1 = questionJa ? null : (firstKo == null ? "" : firstKo.trim());
         String ko2 = questionJa ? null : (secondKo == null ? "" : secondKo.trim());
         String ja1 = normalizeOptionalText(firstJa, row.ja() == null);
@@ -175,7 +209,8 @@ final class RowSplitMerge {
                 new Row(firstId, row.kind(), row.startMs(), row.speakerId(), ko1, ja1, firstSegIds, row.flags()));
         String secondId = ReviewEdits.nextRowId(nextRows, ids.getLast());
         nextRows.add(rowIndex + 1,
-                new Row(secondId, row.kind(), secondStart, row.speakerId(), ko2, ja2, secondSegIds, row.flags()));
+                new Row(secondId, row.kind(), secondStart.startMs(), row.speakerId(), ko2, ja2, secondSegIds,
+                        secondStart.exact() ? row.flags() : ReviewEdits.withFlag(row.flags(), Flag.TEXT_UNSURE)));
         return ReviewEdits.copy(project, project.videoType(), project.speakers(), List.copyOf(nextRows),
                 project.ignoredSegIds());
     }
@@ -212,6 +247,9 @@ final class RowSplitMerge {
         return untouched ? origins.splitIds(row, lengths, whole, compactString(firstText).length()) : origins.splitIds(row);
     }
 
+    static final String TEXT_CROSSES_SEGMENTS =
+            "글이 고른 구간 경계를 넘어갔습니다. 구간 분리 지점을 글에 맞게 고르세요. 구간 중간에서 나누려면 경계에서 먼저 나눈 뒤, "
+                    + "그 행을 다시 나누고 이어질 행과 병합하세요";
     static final String OUT_OF_ORDER_MERGE =
             "STT 구간 순서가 엇갈려 병합하면 본문 순서가 뒤바뀝니다. 사이에 되살린 행을 다시 숨기고, 묶인 행을 먼저 분리한 뒤 되살리세요";
     static final String QUESTION_JA_MERGE = "일본어 질문 행과 한국어 행은 열이 달라 병합할 수 없습니다";
@@ -286,32 +324,123 @@ final class RowSplitMerge {
                 project.ignoredSegIds());
     }
 
-    static Long estimateSecondStartMs(
-            Project project, Row row, int segSplitIndex, String firstKo, String secondKo, RowsResult rowsResult) {
-        if (row.segIds().size() >= 2 && segSplitIndex > 0 && segSplitIndex < row.segIds().size()) {
+    /**
+     * 뒤 본문이 시작하는 STT 단어의 시각을 찾는다(D-040·절대 규칙 1). 본문을 교정하면 글자 수나 완전 일치로는 찾을 수 없어,
+     * 두 본문을 가장 적게 고친 것으로 보이는 단어 경계를 나눈 자리로 본다. 그런 자리가 고른 구간 경계 하나뿐이고 이웃한 말이 단어와 맞을 때만
+     * 확실한 것으로 본다(D-115). 일본어 질문은 시각이 없어 구간 경계가 맞는지만 본다.
+     */
+    static SecondStart findSecondStart(
+            Project project, Row row, int segSplitIndex, String firstText, String secondText, RowsResult rowsResult) {
+        Spoken spoken = spoken(project, row, segSplitIndex, rowsResult);
+        if (row.kind() == RowKind.QUESTION_JA) {
+            return new SecondStart(null, row.segIds().size() < 2 || fitsBoundary(spoken, firstText, secondText));
+        }
+        List<SpokenWord> words = spoken.words();
+        int last = words.size() - 1;
+        if (spoken.boundary() > last) {
             List<SttSegment> secondSegs = ReviewEdits.lookupSegments(
                     project, row.segIds().subList(segSplitIndex, row.segIds().size()));
-            if (secondSegs.isEmpty()) {
-                return row.startMs();
-            }
-            SttSegment firstOfSecond = secondSegs.getFirst();
-            List<Word> candidateWords = rowWords(project, firstOfSecond, row, rowsResult);
-            Long matched = wordStartMatchingPrefix(candidateWords, secondKo);
-            if (matched != null) {
-                return matched;
-            }
-            if (!candidateWords.isEmpty()) {
-                return candidateWords.getFirst().startMs();
-            }
-            return ReviewEdits.firstKoStartMs(secondSegs);
+            boolean ownSegs = segSplitIndex > 0 && !secondSegs.isEmpty();
+            return new SecondStart(ownSegs ? ReviewEdits.firstKoStartMs(secondSegs) : row.startMs(), false);
         }
-        if (row.segIds().size() == 1) {
-            SttSegment seg = ReviewEdits.segmentMap(project).get(row.segIds().getFirst());
-            if (seg != null) {
-                return wordStartAfterPrefix(seg, row, rowWords(project, seg, row, rowsResult), firstKo, secondKo);
+        String first = letters(firstText);
+        String second = letters(secondText);
+        // 앞 칸에 글이 있으면 첫 단어는 앞 행의 것이다. 뒤 칸이 그 단어로 시작할 때만 예외다.
+        int from = Math.max(spoken.boundary(),
+                first.isEmpty() || startsAt(second, words.getFirst()) ? 0 : Math.min(1, last));
+        int[] costs = cutCosts(spoken.texts(), first, second);
+        int cut = cheapest(costs, from, last);
+        boolean onlyCut = Arrays.stream(costs).filter(c -> c <= costs[cut]).count() == 1;
+        boolean atBoundary = row.segIds().size() < 2 || cut == spoken.boundary();
+        boolean nextToWords = startsAt(second, words.get(cut))
+                || cut > 0 && first.endsWith(words.get(cut - 1).letters());
+        return new SecondStart(words.get(cut).startMs(), onlyCut && atBoundary && nextToWords && words.get(cut).timed());
+    }
+
+    /** 뒤 본문이 이 단어로 시작하는지. 단어 뒷부분을 지워 더 짧아진 본문도 포함한다. */
+    private static boolean startsAt(String second, SpokenWord word) {
+        return !second.isEmpty() && (second.startsWith(word.letters()) || word.letters().startsWith(second));
+    }
+
+    /** 비용이 가장 낮은 자리. 같으면 뒤쪽이다. 지웠거나 되풀이한 말과 문장부호를 앞 행의 것으로 본다. */
+    private static int cheapest(int[] costs, int from, int to) {
+        return IntStream.rangeClosed(from, to).boxed()
+                .min(Comparator.<Integer>comparingInt(k -> costs[k]).thenComparing(Comparator.reverseOrder())).orElseThrow();
+    }
+
+    /**
+     * 글자를 하나도 고치지 않았는데 고른 구간 경계가 아닌 곳에서 나뉘었는지(D-115). 이대로 나누면 segIds와 시각이 본문과 어긋난다.
+     * 고친 본문은 옮긴 것인지 고친 것인지 가릴 수 없어 막지 않고 뒤 행에 표시한다.
+     */
+    private static boolean movedAcrossBoundary(Spoken spoken, String firstText, String secondText) {
+        String first = letters(firstText);
+        return (first + letters(secondText)).equals(spoken.before() + spoken.after())
+                && first.length() != spoken.before().length();
+    }
+
+    /** 단어 k개 뒤에서 나눴다고 볼 때 앞·뒤 본문이 그 단어들과 다른 글자 수(편집 거리의 합). */
+    private static int[] cutCosts(List<String> words, String first, String second) {
+        String all = String.join("", words);
+        int[] before = prefixDistances(first, all);
+        int[] after = prefixDistances(reversed(second), reversed(all));
+        int[] costs = new int[words.size() + 1];
+        int at = 0;
+        for (int k = 0; k < costs.length; k++) {
+            costs[k] = before[at] + after[all.length() - at];
+            at += k < words.size() ? words.get(k).length() : 0;
+        }
+        return costs;
+    }
+
+    /** text와 target 앞 j글자의 편집 거리. */
+    private static int[] prefixDistances(String text, String target) {
+        int[] distances = IntStream.rangeClosed(0, target.length()).toArray();
+        for (int i = 1; i <= text.length(); i++) {
+            int diagonal = distances[0];
+            distances[0] = i;
+            for (int j = 1; j <= target.length(); j++) {
+                int replaced = diagonal + (text.charAt(i - 1) == target.charAt(j - 1) ? 0 : 1);
+                diagonal = distances[j];
+                distances[j] = Math.min(replaced, 1 + Math.min(distances[j - 1], distances[j]));
             }
         }
-        return row.startMs();
+        return distances;
+    }
+
+    private static String reversed(String text) {
+        return new StringBuilder(text).reverse().toString();
+    }
+
+    /** 비교용 글자·숫자. 띄어쓰기와 문장부호는 교정해도 같은 말이다. */
+    private static String letters(String text) {
+        return text == null ? "" : text.codePoints().filter(Character::isLetterOrDigit).map(Character::toLowerCase)
+                .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString();
+    }
+
+    private static Spoken spoken(Project project, Row row, int segSplitIndex, RowsResult rowsResult) {
+        Map<Integer, SttSegment> segments = ReviewEdits.segmentMap(project);
+        List<SpokenWord> words = new ArrayList<>();
+        int boundary = 0;
+        for (int i = 0; i < row.segIds().size(); i++) {
+            if (i == segSplitIndex) {
+                boundary = words.size();
+            }
+            SttSegment seg = segments.get(row.segIds().get(i));
+            if (seg == null) {
+                continue;
+            }
+            List<Word> own = row.kind() == RowKind.QUESTION_JA
+                    ? questionJaWords(seg, row, rowsResult) : rowWords(project, seg, row, rowsResult);
+            Set<Word> timed = new HashSet<>(ReviewEdits.koWords(seg));
+            unitsForSegmentSubset(row, List.of(seg.id()), rowsResult).forEach(u -> timed.addAll(timedKoWords(u)));
+            for (Word w : own) {
+                String letters = letters(w.text());
+                if (!letters.isEmpty()) {
+                    words.add(new SpokenWord(w.startMs(), letters, timed.contains(w)));
+                }
+            }
+        }
+        return new Spoken(words, boundary);
     }
 
     /** 나누기 전 원문에서 이쪽 구간에 해당하는 한국어. 절의 일부만 가진 행은 실제로 가진 단어만 잇는다. */
@@ -354,12 +483,28 @@ final class RowSplitMerge {
     private static List<Word> rowWords(Project project, SttSegment seg, Row row, RowsResult rowsResult) {
         List<Unit> units = unitsForSegmentSubset(row, List.of(seg.id()), rowsResult);
         List<Word> words = units.stream().flatMap(u -> unitKoWords(u).stream()).toList();
-        return inRowSpan(project, seg.id(), row, units, rowsResult, words.isEmpty() ? ReviewEdits.koWords(seg) : words);
+        return inRowSpan(project, seg.id(), row, units, rowsResult,
+                words.isEmpty() ? wordsOrWhole(ReviewEdits.koWords(seg), seg.startMs(), seg.endMs(), ReviewEdits.koText(seg)) : words);
+    }
+
+    /** 일본어 질문 행은 시각이 없어 구간 안의 어느 단어를 가졌는지 모른다. 절이나 구간의 1차 원문 단어를 모두 본다. */
+    private static List<Word> questionJaWords(SttSegment seg, Row row, RowsResult rowsResult) {
+        List<Unit> units = unitsForSegmentSubset(row, List.of(seg.id()), rowsResult);
+        return units.isEmpty()
+                ? wordsOrWhole(seg.words(), seg.startMs(), seg.endMs(), seg.text())
+                : units.stream().flatMap(u -> wordsOrWhole(u.words(), u.startMs(), u.endMs(), u.text()).stream()).toList();
+    }
+
+    private static List<Word> wordsOrWhole(List<Word> words, long startMs, long endMs, String text) {
+        return words.isEmpty() ? List.of(new Word(startMs, endMs, text)) : words;
+    }
+
+    private static List<Word> timedKoWords(Unit u) {
+        return "ko".equals(u.lang()) || u.ko() == null ? u.words() : u.ko().words();
     }
 
     private static List<Word> unitKoWords(Unit u) {
-        List<Word> words = "ko".equals(u.lang()) || u.ko() == null ? u.words() : u.ko().words();
-        return words.isEmpty() ? List.of(new Word(u.startMs(), u.endMs(), ReviewEdits.unitKoText(u))) : words;
+        return wordsOrWhole(timedKoWords(u), u.startMs(), u.endMs(), ReviewEdits.unitKoText(u));
     }
 
     private static String joinWords(List<Word> words) {
@@ -377,60 +522,6 @@ final class RowSplitMerge {
                         && (units.isEmpty() || !Collections.disjoint(origins.of(r).units(), units)))
                 .mapToLong(Row::startMs).min().orElse(Long.MAX_VALUE);
         return words.stream().filter(w -> w.startMs() >= from && w.startMs() < until).toList();
-    }
-
-    /**
-     * 뒤 행의 텍스트(secondKo)가 뒤 첫 STT 구간의 중간 절부터 시작할 때 실제 첫 단어 시각을 찾는다(D-040).
-     */
-    private static Long wordStartMatchingPrefix(List<Word> words, String secondKo) {
-        String target = compactString(secondKo);
-        if (target.isEmpty() || words == null || words.isEmpty()) {
-            return null;
-        }
-        for (int i = 0; i < words.size(); i++) {
-            StringBuilder candidate = new StringBuilder();
-            for (int j = i; j < words.size(); j++) {
-                candidate.append(compactString(words.get(j).text()));
-                if (candidate.length() >= target.length()) {
-                    if (candidate.substring(0, target.length()).equals(target)) {
-                        return words.get(i).startMs();
-                    }
-                    break;
-                }
-                if (!target.startsWith(candidate.toString())) {
-                    break;
-                }
-            }
-            if (!candidate.isEmpty() && target.startsWith(candidate.toString())) {
-                return words.get(i).startMs();
-            }
-        }
-        return null;
-    }
-
-    /**
-     * 단일 구간에서 선택한 행에 속한 단어 범위 안에서 앞쪽 텍스트 글자 수를 세어 뒤쪽 첫 단어 시각을 찾는다.
-     * 같은 부모 구간을 쓰는 다른 행의 단어나 무시된 절의 시각으로 넘어가지 않는다(D-040·절대 규칙 1).
-     */
-    private static Long wordStartAfterPrefix(
-            SttSegment seg, Row row, List<Word> words, String firstKo, String secondKo) {
-        Long rowStartMs = row.startMs();
-        int targetLen = compactLength(firstKo);
-        if (targetLen <= 0) {
-            return rowStartMs;
-        }
-        int seen = 0;
-        for (int i = 0; i < words.size() - 1; i++) {
-            seen += compactLength(words.get(i).text());
-            if (seen >= targetLen) {
-                int afterIdx = i + 1;
-                Long matchedSecond = wordStartMatchingPrefix(words.subList(afterIdx, words.size()), secondKo);
-                long candidate = matchedSecond != null ? matchedSecond : words.get(afterIdx).startMs();
-                long floor = rowStartMs == null ? seg.startMs() : Math.max(seg.startMs(), rowStartMs);
-                return Math.min(seg.endMs(), Math.max(floor, candidate));
-            }
-        }
-        return rowStartMs;
     }
 
     private static double splitRatio(String left, String right, int segSplitIndex, int segCount) {
@@ -499,6 +590,36 @@ final class RowSplitMerge {
             i = next;
         }
         return new String[] { text, "" };
+    }
+
+    /**
+     * 교정한 본문을 비율로 자르되, 구간 경계와 맞지 않으면 STT 단어와 가장 잘 맞는 띄어쓰기에서 자른다.
+     * 일본어처럼 띄어쓰기가 없거나 모자라면 글자 사이에서 자른다.
+     */
+    private static String[] splitCorrectedText(String raw, double ratio, Spoken spoken) {
+        String[] parts = splitTextNear(raw, ratio);
+        if (!fitsBoundary(spoken, parts[0], parts[1])) {
+            parts = cutNearWords(raw, List.of(raw.trim().split("\\s+")), spoken);
+        }
+        return fitsBoundary(spoken, parts[0], parts[1])
+                ? parts : cutNearWords(raw, raw.codePoints().mapToObj(Character::toString).toList(), spoken);
+    }
+
+    /** 두 본문이 고른 구간 경계에서 나뉜 것으로 보이는지. 그보다 더 잘 맞는 자리가 없어야 한다. */
+    private static boolean fitsBoundary(Spoken spoken, String firstText, String secondText) {
+        int[] costs = cutCosts(spoken.texts(), letters(firstText), letters(secondText));
+        return costs[spoken.boundary()] == Arrays.stream(costs).min().orElseThrow()
+                && !movedAcrossBoundary(spoken, firstText, secondText);
+    }
+
+    /** raw를 이은 조각 사이 중 구간 경계 앞·뒤의 STT 단어와 가장 잘 맞는 곳에서 자른다. */
+    private static String[] cutNearWords(String raw, List<String> pieces, Spoken spoken) {
+        if (pieces.size() < 2) {
+            return new String[] { raw.trim(), "" };
+        }
+        int[] costs = cutCosts(pieces.stream().map(RowSplitMerge::letters).toList(), spoken.before(), spoken.after());
+        int cut = cheapest(costs, 1, pieces.size() - 1);
+        return sliceAfterCompactChars(raw, compactLength(String.join("", pieces.subList(0, cut))));
     }
 
     private static String[] splitTextNear(String raw, double ratio) {

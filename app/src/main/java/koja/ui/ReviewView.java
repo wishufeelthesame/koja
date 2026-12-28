@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Function;
 import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
@@ -19,6 +20,7 @@ import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.ContextMenu;
@@ -506,22 +508,29 @@ final class ReviewView extends SplitPane {
             if (project == null || idx < 0 || idx >= project.rows().size()) {
                 return;
             }
-            boolean allowDiscard = false;
-            if (ReviewEdits.willLoseFieldsOnKindChange(project, idx, chosen)) {
-                Alert confirm = new Alert(
-                        Alert.AlertType.CONFIRMATION,
-                        "일본어 질문(QUESTION_JA)으로 바꾸면 이 행의 타임라인·화자·한국어 원문이 비워집니다.\n계속 바꿀까요?",
-                        ButtonType.OK,
-                        ButtonType.CANCEL);
+            String warning = ReviewEdits.kindChangeWarning(project, idx, chosen, rowsResult);
+            ButtonType keepJa = new ButtonType("지금 일본어 유지", ButtonBar.ButtonData.OTHER);
+            Optional<ButtonType> answer = Optional.empty();
+            if (warning != null) {
+                Alert confirm = new Alert(Alert.AlertType.CONFIRMATION, warning + "\n계속 바꿀까요?",
+                        ButtonType.OK, ButtonType.CANCEL);
+                if (ReviewEdits.replacesJa(project, idx, chosen, rowsResult)) {
+                    confirm.getButtonTypes().setAll(
+                            new ButtonType("원문으로 바꾸기", ButtonBar.ButtonData.OK_DONE), keepJa, ButtonType.CANCEL);
+                }
                 confirm.initOwner(getScene().getWindow());
                 confirm.setHeaderText("일본어 질문으로 변경");
-                if (confirm.showAndWait().filter(ButtonType.OK::equals).isEmpty()) {
+                answer = confirm.showAndWait().filter(b -> b != ButtonType.CANCEL);
+                if (answer.isEmpty()) {
                     table.refresh();
                     return;
                 }
-                allowDiscard = true;
             }
-            applyEdit(ReviewEdits.setRowKind(project, idx, chosen, rowsResult, allowDiscard), idx);
+            Project next = ReviewEdits.setRowKind(project, idx, chosen, rowsResult, warning != null);
+            if (answer.filter(keepJa::equals).isPresent()) {
+                next = ReviewEdits.setRowJa(next, idx, project.rows().get(idx).ja());
+            }
+            applyEdit(next, idx);
         }));
         return col;
     }

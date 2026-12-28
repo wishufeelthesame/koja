@@ -203,13 +203,43 @@ final class ReviewEdits {
         return true;
     }
 
-    static boolean willLoseFieldsOnKindChange(Project project, int rowIndex, RowKind targetKind) {
+    /** 종류를 바꾸면 사라지는 값을 알리는 글. 사라지는 값이 없으면 null. */
+    static String kindChangeWarning(Project project, int rowIndex, RowKind targetKind, RowsResult rowsResult) {
         Objects.requireNonNull(targetKind, "targetKind");
         Row row = rowAt(project, rowIndex);
         if (targetKind != RowKind.QUESTION_JA || row.kind() == RowKind.QUESTION_JA) {
-            return false;
+            return null;
         }
-        return !isBlank(row.ko()) || row.speakerId() != null || row.startMs() != null;
+        List<String> lost = new ArrayList<>();
+        if (!isBlank(row.ko()) || row.speakerId() != null || row.startMs() != null) {
+            lost.add("일본어 질문(QUESTION_JA)으로 바꾸면 이 행의 타임라인·화자·한국어 원문이 비워집니다.");
+        }
+        if (replacesJa(project, rowIndex, targetKind, rowsResult)) {
+            lost.add("일본어 칸의 지금 글(번역문이거나 고친 글)은 음성 인식 원문으로 바뀝니다.\n원문: "
+                    + japaneseSource(project, row, rowsResult));
+        }
+        return lost.isEmpty() ? null : String.join("\n", lost);
+    }
+
+    /** QUESTION_JA로 바꾸면 지금 일본어가 원문으로 덮이는지. 띄어쓰기만 다르면 덮지 않는다. */
+    static boolean replacesJa(Project project, int rowIndex, RowKind targetKind, RowsResult rowsResult) {
+        Row row = rowAt(project, rowIndex);
+        String source = japaneseSource(project, row, rowsResult);
+        return targetKind == RowKind.QUESTION_JA && row.kind() != RowKind.QUESTION_JA
+                && !isBlank(row.ja()) && !source.isEmpty() && !RowSplitMerge.compactEquals(source, row.ja());
+    }
+
+    /** 이 행의 일본어 원문. 일본어로 인식된 구간·절이 없거나 그중 어디까지가 이 행인지 모르면 빈 글이다. */
+    private static String japaneseSource(Project project, Row row, RowsResult rowsResult) {
+        if (!usesParentSegments(project, rowsResult)) {
+            return joinJapaneseUnitText(new RowOrigins(rowsResult).of(row).exactUnits());
+        }
+        return RowOrigins.maybePartial(row) ? "" : joinJapaneseSegmentText(project, row.segIds());
+    }
+
+    /** 부모 STT 구간 전체 폴백은 M2(1:1) 행에만 허용한다. 구조화 프로젝트에서 rows.json이나 절 대응을 잃었으면 비워 둔다. */
+    private static boolean usesParentSegments(Project project, RowsResult rowsResult) {
+        return rowsResult == null && !isStructuredProject(project);
     }
 
     static Project setRowKind(Project project, int rowIndex, RowKind kind) {
@@ -221,7 +251,8 @@ final class ReviewEdits {
     }
 
     /**
-     * 행 종류를 바꾼다. QUESTION_JA로 바꿀 때 한국어·화자·시각이 지워지면 allowDiscardFields=true 확인을 요구한다.
+     * 행 종류를 바꾼다. QUESTION_JA로 바꿀 때 한국어·화자·시각이 지워지거나 일본어가 원문으로 덮이면 allowDiscardFields=true 확인을 요구한다.
+     * 원문을 찾지 못하면 지금 일본어를 두고, 번역문일 수 있어 TEXT_UNSURE를 단다(D-115).
      * rows.json이 있으면 해당 행에 실제로 속한 절(Unit)만 참조하고, 대응을 잃었으면 시각을 0으로 만들지 않고 비운다(절대 규칙 1·2).
      */
     static Project setRowKind(
@@ -231,25 +262,18 @@ final class ReviewEdits {
         if (row.kind() == kind) {
             return project;
         }
-        if (!allowDiscardFields && willLoseFieldsOnKindChange(project, rowIndex, kind)) {
-            throw new IllegalStateException("QUESTION_JA로 바꾸면 한국어·화자·시각이 비워집니다. 확인이 필요합니다");
+        String warning = kindChangeWarning(project, rowIndex, kind, rowsResult);
+        if (!allowDiscardFields && warning != null) {
+            throw new IllegalStateException(warning);
         }
         List<Unit> matchedUnits = new RowOrigins(rowsResult).of(row).exactUnits();
-        // 부모 STT 구간 전체 폴백은 M2(1:1) 행에만 허용한다. 구조화 프로젝트에서 rows.json이나 절 대응을 잃었으면 비워 둔다.
-        boolean useParentSegmentFallback = rowsResult == null && !isStructuredProject(project);
+        boolean useParentSegmentFallback = usesParentSegments(project, rowsResult);
         if (kind == RowKind.QUESTION_JA) {
             List<Flag> flags = withoutFlag(row.flags(), Flag.SPEAKER_UNSURE);
-            String ja = row.ja();
-            if (isBlank(ja)) {
-                String jaFromSource = useParentSegmentFallback
-                        ? joinJapaneseSegmentText(project, row.segIds())
-                        : joinJapaneseUnitText(matchedUnits);
-                if (!jaFromSource.isEmpty()) {
-                    ja = jaFromSource;
-                } else {
-                    ja = "";
-                    flags = withFlag(flags, Flag.TEXT_UNSURE);
-                }
+            String source = japaneseSource(project, row, rowsResult);
+            String ja = isBlank(row.ja()) || replacesJa(project, rowIndex, kind, rowsResult) ? source : row.ja();
+            if (source.isEmpty()) {
+                flags = withFlag(flags, Flag.TEXT_UNSURE);
             }
             Row updated = new Row(row.id(), kind, null, null, null, ja, row.segIds(), flags);
             return replaceRow(project, rowIndex, updated);

@@ -22,6 +22,7 @@ import koja.core.Project.Row;
 import koja.core.Project.RowKind;
 import koja.core.StageStore.RowsResult;
 import koja.core.Timecode;
+import koja.ui.RowSplitMerge.SecondStart;
 import koja.ui.RowSplitMerge.SplitPlan;
 
 /** 선택한 검수 행을 앞·뒤 두 행으로 나누는 대화상자. */
@@ -60,7 +61,8 @@ final class RowSplitDialog {
                     SplitPlan plan = RowSplitMerge.splitPlanAtSegment(project, rowIndex, idx, rowsResult);
                     int leftLast = row.segIds().get(idx - 1);
                     int rightFirst = row.segIds().get(idx);
-                    String time = plan.secondStartMs() == null ? "" : " (" + Timecode.format(plan.secondStartMs()) + ")";
+                    Long start = plan.secondStart().startMs();
+                    String time = start == null ? "" : " (" + Timecode.format(start) + ")";
                     return "구간 #" + leftLast + "까지 / #" + rightFirst + "부터" + time;
                 }
 
@@ -79,7 +81,7 @@ final class RowSplitDialog {
                 secondKoField.setText(plan.secondKo() == null ? "" : plan.secondKo());
                 firstJaField.setText(plan.firstJa() == null ? "" : plan.firstJa());
                 secondJaField.setText(plan.secondJa() == null ? "" : plan.secondJa());
-                updateTimePreview(timePreview, questionJa, row.startMs(), plan.secondStartMs(),
+                updateTimePreview(timePreview, questionJa, row.startMs(), plan.secondStart(),
                         plan.textPreservedFromRow());
                 // 안내 문구가 한 줄 늘 수 있다.
                 segSplitBox.getScene().getWindow().sizeToScene();
@@ -89,12 +91,12 @@ final class RowSplitDialog {
             content.getChildren().add(segRow);
         }
 
-        updateTimePreview(timePreview, questionJa, row.startMs(), initial.secondStartMs(),
+        updateTimePreview(timePreview, questionJa, row.startMs(), initial.secondStart(),
                 initial.textPreservedFromRow());
         if (!questionJa) {
             Runnable refreshPreview = () -> {
                 int segSplit = multiSegment && segSplitBox.getValue() != null ? segSplitBox.getValue() : 0;
-                Long nextStart = RowSplitMerge.estimateSecondStartMs(
+                SecondStart nextStart = RowSplitMerge.findSecondStart(
                         project, row, segSplit, firstKoField.getText(), secondKoField.getText(), rowsResult);
                 updateTimePreview(timePreview, false, row.startMs(), nextStart, false);
             };
@@ -166,12 +168,13 @@ final class RowSplitDialog {
     }
 
     private static void updateTimePreview(
-            Label label, boolean questionJa, Long firstStart, Long secondStart, boolean textPreservedFromRow) {
+            Label label, boolean questionJa, Long firstStart, SecondStart secondStart, boolean textPreservedFromRow) {
         String suffix = textPreservedFromRow ? "\n현재 행의 편집·구조화 텍스트를 유지해 나눴습니다. 앞·뒤 내용을 확인하세요." : "";
         if (questionJa) {
             label.setText("일본어 질문(QUESTION_JA) 행은 타임라인과 화자가 비워집니다." + suffix);
             return;
         }
-        label.setText("앞 행 시각: " + Timecode.format(firstStart) + "  ·  뒤 행 시각: " + Timecode.format(secondStart) + suffix);
+        label.setText("앞 행 시각: " + Timecode.format(firstStart) + "  ·  뒤 행 시각: " + Timecode.format(secondStart.startMs())
+                + (secondStart.exact() ? "" : " (추정, 내용 확인 표시를 답니다)") + suffix);
     }
 }

@@ -2,17 +2,25 @@ package koja.ui;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javafx.event.EventDispatcher;
+import javafx.scene.Node;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.ListCell;
+import javafx.scene.control.ListView;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TextField;
+import javafx.scene.control.skin.ComboBoxListViewSkin;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.util.StringConverter;
 import koja.core.Project.Flag;
 import koja.core.Project.Row;
@@ -103,10 +111,55 @@ final class ReviewCells {
         return row != null && TranslationValidator.needsTranslation(row) ? "-fx-background-color: #FFCDD2;" : "";
     }
 
+    /**
+     * 목록이 닫힐 때 한 번만 고른 값을 넘긴다. 고르지 않고 닫았으면 null이다. JavaFX는 방향키로 목록을 지나가기만 해도 콤보 값을 바꾸므로
+     * 값 변경으로는 확정할 수 없다. Enter·Space와 항목 클릭(누른 항목 위에서 떼기)만 확정이고, Esc와 목록 바깥 클릭은 취소다(D-115).
+     */
+    private static <T> void onListClosed(ComboBox<T> box, Consumer<T> finish) {
+        int[] picked = { -1 };
+        int[] pressed = { -1 };
+        box.skinProperty().addListener((obs, old, skin) -> {
+            if (skin instanceof ComboBoxListViewSkin<?> listSkin) {
+                ListView<?> list = (ListView<?>) listSkin.getPopupContent();
+                list.addEventFilter(KeyEvent.KEY_PRESSED, e -> picked[0] =
+                        e.getCode() == KeyCode.ENTER || e.getCode() == KeyCode.SPACE ? list.getFocusModel().getFocusedIndex() : -1);
+                list.addEventFilter(MouseEvent.MOUSE_PRESSED,
+                        e -> pressed[0] = e.getButton() == MouseButton.PRIMARY ? itemIndex(list, e) : -1);
+                list.addEventFilter(MouseEvent.MOUSE_DRAGGED, e -> {
+                    // 손가락으로 밀면 JavaFX도 고르지 않는다.
+                    if (e.isSynthesized()) {
+                        pressed[0] = -1;
+                    }
+                });
+                // 스킨이 먼저 등록한 필터가 떼는 순간 목록을 닫는다. 그보다 앞서 정해야 해서 필터가 아니라 디스패처에서 본다.
+                // 터치는 목록이 닫힌 뒤에야 콤보 값이 바뀌므로 콤보 값이 아니라 항목 번호를 기억한다.
+                EventDispatcher dispatcher = list.getEventDispatcher();
+                list.setEventDispatcher((e, tail) -> {
+                    if (e instanceof MouseEvent m && m.getEventType() == MouseEvent.MOUSE_RELEASED) {
+                        picked[0] = itemIndex(list, m) == pressed[0] ? pressed[0] : -1;
+                    }
+                    return dispatcher.dispatchEvent(e, tail);
+                });
+            }
+        });
+        box.setOnShowing(e -> picked[0] = pressed[0] = -1);
+        box.setOnHidden(e -> finish.accept(picked[0] < 0 ? null : box.getItems().get(picked[0])));
+    }
+
+    /** 마우스가 놓인 목록 항목의 번호. 스크롤 막대, 빈 줄, 목록 밖이면 -1. 누른 채 끌면 이벤트가 누른 항목으로 계속 오므로 좌표도 본다. */
+    private static int itemIndex(ListView<?> list, MouseEvent e) {
+        return Stream.iterate((Node) e.getTarget(), Objects::nonNull, Node::getParent)
+                .filter(n -> n instanceof ListCell<?> c && !c.isEmpty() && isOver(c, e) && isOver(list, e))
+                .mapToInt(n -> ((ListCell<?>) n).getIndex()).findFirst().orElse(-1);
+    }
+
+    private static boolean isOver(Node node, MouseEvent e) {
+        return node.contains(node.sceneToLocal(e.getSceneX(), e.getSceneY()));
+    }
+
     /** 행 종류를 드롭다운으로 변경하는 셀. */
     static final class KindCell extends TableCell<Row, RowKind> {
         private final ComboBox<RowKind> box = new ComboBox<>();
-        private boolean updating;
 
         KindCell(BiConsumer<Integer, RowKind> onCommit) {
             box.getItems().addAll(RowKind.values());
@@ -121,16 +174,14 @@ final class ReviewCells {
                     return null;
                 }
             });
-            box.setOnAction(e -> {
-                if (updating || !isEditing()) {
+            onListClosed(box, chosen -> {
+                if (!isEditing() || chosen == null || chosen == getItem()) {
+                    cancelEdit();
                     return;
                 }
-                RowKind chosen = box.getValue();
                 int idx = getIndex();
                 commitEdit(chosen);
-                if (chosen != null) {
-                    onCommit.accept(idx, chosen);
-                }
+                onCommit.accept(idx, chosen);
             });
         }
 
@@ -141,12 +192,7 @@ final class ReviewCells {
             }
             super.startEdit();
             if (isEditing()) {
-                updating = true;
-                try {
-                    box.setValue(getItem());
-                } finally {
-                    updating = false;
-                }
+                box.setValue(getItem());
                 setText(null);
                 setGraphic(box);
                 box.requestFocus();
@@ -182,7 +228,6 @@ final class ReviewCells {
         private final ComboBox<String> box = new ComboBox<>();
         private final Supplier<List<Speaker>> speakersSupplier;
         private final Supplier<Map<String, String>> namesSupplier;
-        private boolean updating;
 
         SpeakerCell(
                 Supplier<List<Speaker>> speakersSupplier,
@@ -201,15 +246,15 @@ final class ReviewCells {
                     return null;
                 }
             });
-            box.setOnAction(e -> {
-                if (updating || !isEditing()) {
+            onListClosed(box, chosen -> {
+                // 같은 화자를 다시 골라도 넘기면 화자 확인 플래그가 바뀐다(D-096).
+                if (!isEditing() || chosen == null || chosen.equals(getItem())) {
+                    cancelEdit();
                     return;
                 }
-                String chosen = box.getValue();
                 int idx = getIndex();
-                commitEdit(chosen == null ? UNASSIGNED_SPEAKER : chosen);
-                String nextSpeaker = chosen == null || chosen.isEmpty() ? null : chosen;
-                onCommit.accept(idx, nextSpeaker);
+                commitEdit(chosen);
+                onCommit.accept(idx, chosen.isEmpty() ? null : chosen);
             });
         }
 
@@ -221,17 +266,12 @@ final class ReviewCells {
             }
             super.startEdit();
             if (isEditing()) {
-                updating = true;
-                try {
-                    box.getItems().clear();
-                    box.getItems().add(UNASSIGNED_SPEAKER);
-                    for (Speaker s : speakersSupplier.get()) {
-                        box.getItems().add(s.id());
-                    }
-                    box.setValue(row.speakerId() == null ? UNASSIGNED_SPEAKER : row.speakerId());
-                } finally {
-                    updating = false;
+                box.getItems().clear();
+                box.getItems().add(UNASSIGNED_SPEAKER);
+                for (Speaker s : speakersSupplier.get()) {
+                    box.getItems().add(s.id());
                 }
+                box.setValue(row.speakerId() == null ? UNASSIGNED_SPEAKER : row.speakerId());
                 setText(null);
                 setGraphic(box);
                 box.requestFocus();
