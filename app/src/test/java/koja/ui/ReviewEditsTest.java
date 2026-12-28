@@ -1747,6 +1747,15 @@ class ReviewEditsTest {
             assertEquals("次の質問", question.ja());
             assertEquals(List.of(Flag.TEXT_UNSURE), question.flags());
         }
+
+        // 예전 버전은 나눈 행을 병합하면 번호를 ID 가운데에 남겼다.
+        for (String ja : new String[] {"次の質問", null}) {
+            Project old = with(split, List.of(
+                    new Row("r1_2+m", RowKind.LINE, 4_000L, "S1", "다음 질문", ja, List.of(1), List.of())));
+            Row question = ReviewEdits.setRowKind(old, 0, RowKind.QUESTION_JA, null, true).rows().getFirst();
+            assertEquals(ja == null ? "" : ja, question.ja());
+            assertEquals(List.of(Flag.TEXT_UNSURE), question.flags());
+        }
     }
 
     /** 시각·화자·한국어가 비어 있어도 일본어가 바뀌면 묻지 않고 바꾸지 않는다. */
