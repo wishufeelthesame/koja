@@ -501,7 +501,7 @@ class PipelineTest {
         Path file = newProject(List.of());
         Pipeline.Opener<LlmClient> shared = this::fakeSharedLlm;
         Pipeline.run(file, FakeStt::new, FakeDiar::new, shared, shared, null, (s, f) -> {});
-        Files.delete(file.resolveSibling(ProjectFiles.ROWS));
+        Files.delete(rowsFile(file));
 
         Project p = Pipeline.run(file, FakeStt::new, FakeDiar::new, this::fakeLlm, (s, f) -> {});
 
@@ -534,7 +534,7 @@ class PipelineTest {
         assertEquals(List.of(false), doneWhileAsking);
         assertEquals(List.of("訳r1", "訳r2"), again.rows().stream().map(Project.Row::ja).toList());
         assertFalse(Pipeline.pending(file, again, Pipeline.TRANSLATE));
-        Files.delete(file.resolveSibling(ProjectFiles.ROWS));
+        Files.delete(rowsFile(file));
         assertTrue(Pipeline.pending(file, again, Pipeline.TRANSLATE));
     }
 
@@ -567,7 +567,7 @@ class PipelineTest {
         // 자동 판별 유형은 rows.json에만 둔다(사용자 지정값과 구분).
         assertNull(p.videoType());
         assertEquals("fake-llm", p.stages().get(Pipeline.ROWS).engine());
-        StageStore.RowsResult rows = StageStore.loadRows(file.resolveSibling(ProjectFiles.ROWS));
+        StageStore.RowsResult rows = StageStore.loadRows(rowsFile(file));
         assertEquals(List.of(3), rows.ignoredUnitIds());
         assertEquals(Project.VideoType.INTERVIEW_JA, rows.videoType());
         assertEquals(p, ProjectStore.load(file));
@@ -597,7 +597,7 @@ class PipelineTest {
         Project p = Pipeline.run(file, FakeStt::new, FakeDiar::new, this::fakeLlm, (s, f) -> {});
         assertFalse(Pipeline.rebuildsRows(file, p));
 
-        Files.delete(file.resolveSibling(ProjectFiles.ROWS));
+        Files.delete(rowsFile(file));
 
         assertTrue(Pipeline.rebuildsRows(file, p));
     }
@@ -959,7 +959,7 @@ class PipelineTest {
     void redoRowsReplacesBrokenRowsJsonOnlyWhenNewRowsAreReady() throws Exception {
         Path file = newProject(List.of());
         Pipeline.run(file, FakeStt::new, FakeDiar::new, this::fakeLlm, (s, f) -> {});
-        Path rowsFile = file.resolveSibling(ProjectFiles.ROWS);
+        Path rowsFile = rowsFile(file);
         Files.writeString(rowsFile, "{corrupt", StandardCharsets.UTF_8);
         Project before = ProjectStore.load(file);
 
@@ -973,7 +973,8 @@ class PipelineTest {
         Pipeline.Opener<LlmClient> shared = this::fakeSharedLlm;
         Project p = Pipeline.run(file, NO_STT, NO_DIAR, shared, shared, null, null, null, Set.of(Pipeline.ROWS),
                 (s, f) -> {});
-        assertEquals(2, StageStore.loadRows(rowsFile).rows().size());
+        assertEquals(2, StageStore.loadRows(rowsFile(file)).rows().size());
+        assertFalse(Files.exists(rowsFile));
         assertEquals(List.of("訳r1", "訳r2"), ja(p));
     }
 
@@ -995,8 +996,8 @@ class PipelineTest {
     /** project.json과 단계 파일의 글자 그대로. 하나라도 바뀌면 달라진다. */
     static List<String> projectFiles(Path file) throws IOException {
         List<String> out = new ArrayList<>();
-        for (String name : List.of(ProjectFiles.PROJECT, ProjectFiles.STT, ProjectFiles.DIAR, ProjectFiles.ROWS,
-                ProjectFiles.TRANSLATION)) {
+        for (String name : List.of(ProjectFiles.PROJECT, ProjectFiles.STT, ProjectFiles.DIAR,
+                rowsFile(file).getFileName().toString(), ProjectFiles.TRANSLATION)) {
             out.add(Files.readString(file.resolveSibling(name), StandardCharsets.UTF_8));
         }
         return out;
@@ -1017,6 +1018,16 @@ class PipelineTest {
                 public void close() throws IOException { base.close(); }
             };
         };
+    }
+
+    static Path rowsFile(Path file) throws IOException {
+        return ProjectFiles.rows(file, ProjectStore.load(file));
+    }
+
+    static List<Path> rowsFiles(Path file) throws IOException {
+        try (var files = Files.list(file.toAbsolutePath().getParent())) {
+            return files.filter(f -> f.getFileName().toString().startsWith("rows")).toList();
+        }
     }
 
     Project redoRows(Path file, Pipeline.Opener<LlmClient> llm) throws IOException, InterruptedException {
@@ -1048,32 +1059,51 @@ class PipelineTest {
         Project p = redoRows(file, sharedLlm(n -> {}));
 
         assertEquals(List.of("open llm", "close llm"), log);
-        assertEquals(Project.VideoType.FREE, StageStore.loadRows(file.resolveSibling(ProjectFiles.ROWS)).videoType());
+        assertEquals(Project.VideoType.FREE, StageStore.loadRows(rowsFile(file)).videoType());
         assertEquals(speakers, p.speakers());
         assertEquals(List.of("訳r1", "訳r2"), ja(p));
         assertEquals(p, ProjectStore.load(file));
         assertFalse(Pipeline.rebuildsRows(file, p));
         assertFalse(Pipeline.pending(file, p, Pipeline.TRANSLATE));
+        // 옛 구조화 결과는 바꾼 뒤에 지운다.
+        assertEquals(List.of(rowsFile(file)), rowsFiles(file));
     }
 
     @Test
-    void stopBetweenFinalWritesKeepsReviewAndAsksToRebuild() throws Exception {
+    void stopBetweenFinalWritesLeavesProjectOnOldRowsFile() throws Exception {
         Path file = reviewedWithOtherVideoType();
-        Project before = ProjectStore.load(file);
+        Path oldRows = rowsFile(file);
+        List<String> before = List.of(Files.readString(file), Files.readString(oldRows));
         Path translation = file.resolveSibling(ProjectFiles.TRANSLATION);
 
-        // 새 rows.json은 썼는데 translation.json을 쓰지 못하고 멈춘다.
+        // 새 구조화 결과는 썼는데 translation.json을 쓰지 못하고 멈춘다.
         assertThrows(IOException.class, () -> redoRows(file, sharedLlm(n -> {
             Files.delete(translation);
             Files.createDirectories(translation.resolve("막음"));
         })));
 
-        assertEquals(Project.VideoType.FREE, StageStore.loadRows(file.resolveSibling(ProjectFiles.ROWS)).videoType());
-        Project saved = ProjectStore.load(file);
-        assertEquals(before.rows(), saved.rows());
-        assertEquals(before.ignoredSegIds(), saved.ignoredSegIds());
-        // 옛 행이 새 rows.json의 결과로 보이면 안 된다.
-        assertTrue(Pipeline.rebuildsRows(file, saved));
+        assertEquals(2, rowsFiles(file).size());
+        assertEquals(oldRows, rowsFile(file));
+        assertEquals(before, List.of(Files.readString(file), Files.readString(oldRows)));
+    }
+
+    /** 실행 ID가 없는 옛 프로젝트는 rows.json을 쓰고, 다시 만들면 새 이름으로 옮겨 간다. */
+    @Test
+    void projectWithoutRunIdUsesRowsJsonUntilRebuilt() throws Exception {
+        Path file = reviewedWithOtherVideoType();
+        Path legacy = file.resolveSibling(ProjectFiles.ROWS);
+        Files.move(rowsFile(file), legacy);
+        String json = Files.readString(file, StandardCharsets.UTF_8);
+        String withoutRun = json.replaceAll(",\\s*\"run\" : (null|\"[^\"]*\")", "");
+        assertFalse(withoutRun.contains("\"run\""), withoutRun);
+        Files.writeString(file, withoutRun, StandardCharsets.UTF_8);
+
+        assertEquals(legacy, rowsFile(file));
+        assertFalse(Pipeline.rebuildsRows(file, ProjectStore.load(file)));
+
+        redoRows(file, sharedLlm(n -> {}));
+        assertFalse(Files.exists(legacy));
+        assertEquals(Project.VideoType.FREE, StageStore.loadRows(rowsFile(file)).videoType());
     }
 
     @Test
@@ -1223,7 +1253,7 @@ class PipelineTest {
     void expectedStampMismatchAbortsBeforeRebuildingRowsOrOpeningEngines() throws Exception {
         Path file = newProject(List.of());
         Pipeline.run(file, FakeStt::new, FakeDiar::new, this::fakeLlm, (s, f) -> {});
-        Files.delete(file.resolveSibling(ProjectFiles.ROWS));
+        Files.delete(rowsFile(file));
         ProjectStore.Loaded approved = ProjectStore.loadWithStamp(file);
         log.clear();
 
@@ -1242,6 +1272,6 @@ class PipelineTest {
 
         assertEquals(List.of(), log);
         assertEquals("承認後の編集", ProjectStore.load(file).rows().get(0).ja());
-        assertFalse(Files.exists(file.resolveSibling(ProjectFiles.ROWS)));
+        assertEquals(List.of(), rowsFiles(file));
     }
 }

@@ -289,7 +289,7 @@ final class PipelineDialog {
                         (t.getMessage() == null ? t.toString() : t.getMessage())
                                 + "\n\n다른 창에서 저장한 내용을 보존하기 위해 처리 결과를 덮어쓰지 않았습니다. 최신 프로젝트를 다시 불러옵니다.");
             } else {
-                Alert alert = stoppedAlert(cancelled, t, keepsReview && reviewKept(projectFile, project));
+                Alert alert = stoppedAlert(cancelled, t, keepsReview && reviewKept(projectFile, expectedStamp));
                 alert.initOwner(owner);
                 alert.showAndWait();
             }
@@ -340,11 +340,10 @@ final class PipelineDialog {
                 + "지금 행을 계속 쓰려면 취소한 뒤 영상 유형을 되돌리고 저장하세요.";
     }
 
-    /** 저장된 검수 내용이 처리 전과 같은지. 새 결과를 저장한 뒤 엔진을 내리다 실패할 수도 있어 디스크를 본다(D-118). */
-    static boolean reviewKept(Path projectFile, Project before) {
+    /** 저장된 검수 내용이 처리 전 그대로인지. 새 결과를 저장한 뒤 엔진을 내리다 실패할 수도 있어 디스크를 본다(D-118). */
+    static boolean reviewKept(Path projectFile, String stampBefore) {
         try {
-            Project now = KojaApp.loadProject(projectFile).project();
-            return now.rows().equals(before.rows()) && now.ignoredSegIds().equals(before.ignoredSegIds());
+            return KojaApp.loadProject(projectFile).sha256().equals(stampBefore);
         } catch (IOException e) {
             return false;
         }
@@ -367,7 +366,7 @@ final class PipelineDialog {
         if (stage == null || !stage.done() || "segment-1to1".equals(stage.engine())) {
             return new RowsFileCheck(RowsFileState.OK, null);
         }
-        Path rowsFile = projectFile.toAbsolutePath().resolveSibling(ProjectFiles.ROWS);
+        Path rowsFile = ProjectFiles.rows(projectFile, project);
         if (!Files.isRegularFile(rowsFile)) {
             return new RowsFileCheck(RowsFileState.OK, null);
         }
