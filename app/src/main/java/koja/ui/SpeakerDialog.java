@@ -24,6 +24,8 @@ import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 import javafx.scene.control.cell.CheckBoxTableCell;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -111,8 +113,17 @@ final class SpeakerDialog {
         nameCol.setCellFactory(col -> new TableCell<>() {
             private final TextField field = new TextField();
             private boolean updating;
+            private SpeakerEntry shown;
+            private String nameBefore;
 
             {
+                field.focusedProperty().addListener((obs, was, focused) -> nameBefore = field.getText());
+                field.addEventHandler(KeyEvent.KEY_PRESSED, e -> {
+                    if (e.getCode() == KeyCode.ESCAPE && !field.getText().equals(nameBefore)) {
+                        field.setText(nameBefore);
+                        e.consume();
+                    }
+                });
                 field.textProperty().addListener((obs, oldText, newText) -> {
                     if (updating) {
                         return;
@@ -136,6 +147,11 @@ final class SpeakerDialog {
                         String text = item == null ? "" : item;
                         if (!field.getText().equals(text)) {
                             field.setText(text);
+                        }
+                        // 스크롤로 칸이 다른 화자에 다시 쓰이면 되돌릴 이름도 그 화자의 것이어야 한다.
+                        if (shown != getTableRow().getItem()) {
+                            shown = getTableRow().getItem();
+                            nameBefore = text;
                         }
                     } finally {
                         updating = false;
@@ -218,6 +234,13 @@ final class SpeakerDialog {
             onApply.accept(updated);
         });
         cancelButton.setOnAction(e -> onCancel.run());
+        // 편집할 수 있는 TableView는 편집 중인 칸이 없어도 Esc를 소비해서 취소 단추까지 가지 않는다.
+        table.addEventHandler(KeyEvent.KEY_PRESSED, e -> {
+            if (e.getCode() == KeyCode.ESCAPE) {
+                cancelButton.fire();
+                e.consume();
+            }
+        });
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);

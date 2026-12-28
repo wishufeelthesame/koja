@@ -38,7 +38,7 @@ final class HiddenSegmentsPane extends TitledPane {
 
         table.setPlaceholder(new Label("숨긴 구간이 없습니다"));
         table.setPrefHeight(160);
-        table.setMinHeight(110);
+        table.setMinHeight(ReviewView.ONE_ROW_HEIGHT);
         table.setMaxHeight(220);
 
         TableColumn<HiddenItem, String> timeCol = new TableColumn<>("시간");

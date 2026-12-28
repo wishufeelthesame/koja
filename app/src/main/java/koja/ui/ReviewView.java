@@ -33,6 +33,7 @@ import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.scene.control.Tooltip;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
@@ -81,9 +82,18 @@ final class ReviewView extends SplitPane {
     private boolean dirty;
     private boolean syncing;
     private ReviewCells.EditCell activeCell;
+    /** 창이 낮아도 표에 남기는 높이. 머리글, 한 행, 가로 스크롤 막대가 들어간다. */
+    static final double ONE_ROW_HEIGHT = 70;
+    /** 창을 좁힐 때 영상이 양보하는 한도. 재생 단추와 시각이 잘리지 않는 너비다. */
+    private static final double VIDEO_YIELD_LIMIT = 150;
+    // 영상 쪽 비율과 그 비율을 정한 때의 창 너비. 사용자가 분할선을 끌어 옮기면 바뀐다.
+    private double videoShare = 0.3;
+    private double shareWidth;
+    private double laidOutWidth;
+    private boolean layingOut;
 
     ReviewView() {
-        HBox toolbar = buildToolbar();
+        FlowPane toolbar = buildToolbar();
         warningBanner.setWrapText(true);
         warningBanner.setMaxWidth(Double.MAX_VALUE);
         warningBanner.setStyle("-fx-background-color: #FFF3E0; -fx-border-color: #FB8C00; -fx-padding: 6 8;");
@@ -96,11 +106,46 @@ final class ReviewView extends SplitPane {
         VBox.setVgrow(table, Priority.ALWAYS);
 
         getItems().addAll(player, right);
-        setDividerPositions(0.3);
+        setDividerPositions(videoShare);
+        // 배치가 옮긴 위치는 창 크기에 밀린 것이고, 배치 밖에서 바뀐 위치만 사용자가 끌어 옮긴 것이다.
+        getDividers().get(0).positionProperty().addListener((obs, old, now) -> {
+            if (!layingOut) {
+                videoShare = now.doubleValue();
+                shareWidth = getWidth();
+            }
+        });
         updateActionButtons();
     }
 
-    private HBox buildToolbar() {
+    /**
+     * SplitPane은 늘고 준 너비를 양쪽에 나눠 더하기만 해서, 한쪽이 최소 너비에 걸리면 창을 되돌려도 비율이 돌아오지 않는다.
+     * 영상 너비를 지금 창 너비만으로 정한다. 넓히면 비율을 지키고, 좁히면 플래그 열이 보이게 영상이 더 양보한다(D-113).
+     */
+    @Override
+    protected void layoutChildren() {
+        layingOut = true;
+        try {
+            super.layoutChildren();
+            double width = getWidth();
+            if (width > 0 && width != laidOutWidth) {
+                laidOutWidth = width;
+                if (shareWidth == 0) {
+                    shareWidth = width;
+                }
+                double video = videoShare * width;
+                if (width < shareWidth) {
+                    double yielded = videoShare * shareWidth - (shareWidth - width) / 2;
+                    video = Math.min(video, Math.max(VIDEO_YIELD_LIMIT, yielded));
+                }
+                setDividerPositions(video / width);
+                super.layoutChildren();
+            }
+        } finally {
+            layingOut = false;
+        }
+    }
+
+    private FlowPane buildToolbar() {
         videoTypeBox.getItems().add(null);
         videoTypeBox.getItems().addAll(VideoType.values());
         videoTypeBox.setConverter(new StringConverter<>() {
@@ -137,8 +182,11 @@ final class ReviewView extends SplitPane {
         clearFlagsItem.setOnAction(e -> clearSelectedFlags());
         flagMenu.getItems().addAll(toggleSpeakerFlagItem, toggleTextFlagItem, new SeparatorMenuItem(), clearFlagsItem);
 
-        HBox bar = new HBox(6,
-                new Label("영상 유형"), videoTypeBox,
+        HBox videoType = new HBox(6, new Label("영상 유형"), videoTypeBox);
+        videoType.setAlignment(Pos.CENTER_LEFT);
+        // 좁으면 글자를 줄이지 않고 다음 줄로 넘긴다(D-113).
+        FlowPane bar = new FlowPane(6, 4,
+                videoType,
                 new Separator(Orientation.VERTICAL),
                 speakersButton,
                 new Separator(Orientation.VERTICAL),
@@ -150,6 +198,7 @@ final class ReviewView extends SplitPane {
 
     private void configureTable() {
         table.setEditable(true);
+        table.setMinHeight(ONE_ROW_HEIGHT);
         table.setPlaceholder(new Label("행이 없습니다"));
         table.getColumns().addAll(List.of(
                 column("시간", 68, r -> Timecode.format(r.startMs())),
