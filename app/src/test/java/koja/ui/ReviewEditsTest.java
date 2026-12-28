@@ -1380,6 +1380,38 @@ class ReviewEditsTest {
         assertEquals(3, new RowOrigins(rows).of(merged).latest());
     }
 
+    /** 나눈 뒤 행의 ID가 나누기 전 행의 ID와 같아도 번호를 붙이지 않는다. 붙이면 온전한 r2가 일부로 바뀌어 순서가 틀린 병합을 막지 못한다. */
+    @Test
+    void splitIdMayReuseIdOfSplitRow() {
+        String[] texts = {"가 나 다 라", "마", "바", "사"};
+        List<Unit> units = new ArrayList<>();
+        for (int i = 0; i < texts.length; i++) {
+            List<Word> words = new ArrayList<>();
+            for (String w : texts[i].split(" ")) {
+                long at = 4_000 + 500 * i + 100 * words.size();
+                words.add(new Word(at, at + 50, w));
+            }
+            units.add(new Unit(i + 1, 2, words.getFirst().startMs(), words.getLast().endMs(), "ko", "S1", texts[i], words, null));
+        }
+        RowsResult rows = new RowsResult(StageStore.CURRENT_VERSION, "llm", VideoType.FREE, Map.of(), units,
+                List.of(new UnitRow("r1", RowKind.LINE, List.of(1), List.of()),
+                        new UnitRow("r2", RowKind.LINE, List.of(2, 4), List.of())), List.of(3));
+        Project p = RowSplitMerge.mergeRows(with(clauseProject(), List.of(
+                new Row("r1", RowKind.LINE, 4_000L, "S1", "가 나 다 라", null, List.of(2), List.of()),
+                new Row("r2", RowKind.LINE, 4_500L, "S1", "마 사", null, List.of(2), List.of()))), 0, rows);
+        String[] rest = {"가", "나", "다", "라 마 사"};
+        for (int i = 0; i < 3; i++) {
+            p = RowSplitMerge.splitRow(p, i, 0, rest[i],
+                    String.join(" ", Arrays.copyOfRange(rest, i + 1, rest.length)), null, null, rows);
+        }
+        assertEquals(List.of(rest), p.rows().stream().map(Row::ko).toList());
+        assertUniqueShortIds(p);
+        assertEquals(4, new RowOrigins(rows).of(p.rows().getLast()).latest());
+        // 그대로 병합하면 `라 마 사 바`가 된다.
+        Row restored = new Row("ru3", RowKind.LINE, 5_000L, "S1", "바", null, List.of(2), List.of());
+        assertEquals(RowSplitMerge.OUT_OF_ORDER_MERGE, RowSplitMerge.mergeBlockedReason(p.rows().getLast(), restored, rows));
+    }
+
     @Test
     void splittingMergedRowAtSegmentBoundaryRestoresEachOrigin() {
         RowsResult rows = clauseRows();

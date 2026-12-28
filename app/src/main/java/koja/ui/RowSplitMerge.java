@@ -167,23 +167,15 @@ final class RowSplitMerge {
         }
         List<String> ids = splitIds(project, row, firstSegIds, secondSegIds,
                 questionJa ? ja1 : ko1, questionJa ? ja2 : ko2, rowsResult);
-        String firstId = ReviewEdits.nextRowId(project.rows(), ids.getFirst());
-        Row first = new Row(firstId, row.kind(), row.startMs(), row.speakerId(), ko1, ja1, firstSegIds, row.flags());
-        List<Row> withFirst = new ArrayList<>(project.rows().size() + 1);
-        withFirst.addAll(project.rows());
-        withFirst.add(first);
-        String secondId = ReviewEdits.nextRowId(withFirst, ids.getLast());
-        Row second = new Row(secondId, row.kind(), secondStart, row.speakerId(), ko2, ja2, secondSegIds, row.flags());
-
-        List<Row> nextRows = new ArrayList<>(project.rows().size() + 1);
-        for (int i = 0; i < project.rows().size(); i++) {
-            if (i == rowIndex) {
-                nextRows.add(first);
-                nextRows.add(second);
-            } else {
-                nextRows.add(project.rows().get(i));
-            }
-        }
+        // 없어질 행의 ID와는 같아도 된다. 피하려고 번호를 붙이면 온전한 절이 일부만 든 것으로 바뀐다(D-114).
+        List<Row> nextRows = new ArrayList<>(project.rows());
+        nextRows.remove(rowIndex);
+        String firstId = ReviewEdits.nextRowId(nextRows, ids.getFirst());
+        nextRows.add(rowIndex,
+                new Row(firstId, row.kind(), row.startMs(), row.speakerId(), ko1, ja1, firstSegIds, row.flags()));
+        String secondId = ReviewEdits.nextRowId(nextRows, ids.getLast());
+        nextRows.add(rowIndex + 1,
+                new Row(secondId, row.kind(), secondStart, row.speakerId(), ko2, ja2, secondSegIds, row.flags()));
         return ReviewEdits.copy(project, project.videoType(), project.speakers(), List.copyOf(nextRows),
                 project.ignoredSegIds());
     }
@@ -286,8 +278,7 @@ final class RowSplitMerge {
         }
         List<Row> nextRows = new ArrayList<>(project.rows());
         nextRows.subList(firstIndex, firstIndex + 2).clear();
-        // 두 행의 절을 나중에도 찾을 수 있게 출처를 모두 남긴다(D-105). 없어질 두 행의 ID와는 같아도 된다. 피하려고 번호를 붙이면
-        // 온전한 절이 일부만 든 것으로 바뀐다(D-114).
+        // 두 행의 절을 나중에도 찾을 수 있게 출처를 모두 남긴다(D-105). 없어질 두 행의 ID와는 같아도 된다(D-114).
         String mergedId = ReviewEdits.nextRowId(nextRows, new RowOrigins(rowsResult).mergedId(first, second));
         nextRows.add(firstIndex,
                 new Row(mergedId, first.kind(), startMs, speakerId, ko, ja, List.copyOf(segUnion), flags));
