@@ -19,7 +19,8 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * 5단계 구조화 프롬프트와 JSON 스키마(D-053). 문구는 poc/structure.py 확정판(평탄 v3)과 같다. 바꿀 때는 eval/로 다시 잰다.
+ * 5단계 구조화 프롬프트와 JSON 스키마(D-053). 문구는 poc/structure.py 확정판(평탄 v3)에
+ * INTERVIEW_KO·MIXED의 통역 규칙을 더한 것이다(D-112, 실측 전). 바꿀 때는 eval/로 다시 잰다.
  * LLM에는 단위 id·시각·화자·언어·텍스트를 보여 주고, 시간·원문 필드는 받지 않는다(절대 규칙 1).
  */
 final class StructuringPrompts {
@@ -76,7 +77,7 @@ final class StructuringPrompts {
             [영상 유형: INTERVIEW_KO (한국인 인터뷰어)]
             - QUESTION_KO: 한국인 인터뷰어의 질문.
             - LINE: 답변자(선수/출연자)의 한국어 답변.
-            - IGNORE: 관계자 잡담, 의미 없는 소리. 애매한 한국어 발언은 무시하지 말고 LINE으로 남긴다.""";
+            - IGNORE: 통역사(INTERPRETER)가 바로 앞 질문이나 답변을 다른 언어로 옮겨 주는 말, 관계자 잡담, 의미 없는 소리. 통역사 화자로 붙었더라도 실제 질문이면 QUESTION_KO, 실제 답변이면 LINE으로 남긴다. 애매한 한국어 발언은 무시하지 말고 LINE으로 남긴다.""";
 
     private static final String RULES_INTERVIEW_JA = """
             [영상 유형: INTERVIEW_JA (일본인 인터뷰어 + 한국인 답변자)]
@@ -96,7 +97,8 @@ final class StructuringPrompts {
             "[영상 유형: INTERVIEW_JA (일본인 인터뷰어 + 한국인 답변자)]", "[영상 유형: MIXED (혼합형)]")
             + "\n- QUESTION_KO: 인터뷰 구간에서 한국인 인터뷰어의 한국어 질문이 있을 때만 사용."
             + "\n- 자유 발언·해설·토론 구간: 인터뷰가 아닌 자유 발언 구간에서는 답변자 외 화자의 한국어 해설·토론도 IGNORE하지 말고"
-            + " 모두 LINE으로 남긴다(질문 영역을 억지로 만들지 않는다).";
+            + " 모두 LINE으로 남긴다(질문 영역을 억지로 만들지 않는다)."
+            + " 단, 통역사(INTERPRETER)의 통역과 관계자(STAFF) 잡담은 이 구간에서도 위 IGNORE 규칙을 따른다.";
 
     private static final Map<SpeakerRole, String> ROLE_KO = Map.of(
             SpeakerRole.INTERVIEWER_JA, "일본인 인터뷰어(질문자)",

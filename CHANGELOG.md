@@ -57,6 +57,7 @@ PR마다 `Unreleased`에 한 줄씩 추가한다. 릴리스할 때 `Unreleased`�
 - 설치파일에 `llama-server`(`b12655`) 번들·CI·jpackage 연결 및 윈도우 공유 `cuda/` 통합(`scripts/bundle_llama.sh`, `koja.runtime.LlamaServer`, `app/build.gradle.kts`, `.github/workflows/build.yml`): `bundle_llama.sh` 2인자(`OUT`, `CUDA_OUT`) 구조로 윈도우 CUDA 런타임 DLL 중복 제거 및 기존 `cuda/` 재사용, `LlamaServer.processEnvironment`의 윈도우 형제 `cuda/` 대소문자 보존 `PATH` 전치, CI 캐시 분리 및 `.dmg`/`.msi` 안 `llama/llama-server`·고지 검사 추가(D-069). 통합 `.msi` 윈도우 일괄 실기 확인 일정 기록(D-068)
 
 ### 변경
+- 5단계 구조화 프롬프트: 통역사의 통역을 한국인 인터뷰(`INTERVIEW_KO`)와 혼합형(`MIXED`)의 자유 발언 구간에서도 무시 목록에 넣게 하는 문구 추가. 모델 실측 전이고 혼합형 문구는 사용자 확인 전(D-112)
 - 모델·엔진을 받기 전에 디스크 여유가 모자라 보이면 확인창에 필요한 공간과 남은 공간을 알림(D-104)
 - 화자 구분 모델(CAM++)을 Hugging Face의 고정 커밋에서 받고, 윈도우 CUDA 런타임의 NVIDIA 라이선스 전문은 받지 않고 앱에 넣음. 버전 없는 주소의 원본이 바뀌면 설치가 막히는 것을 막는다(D-104)
 - 남은 후속을 워커 4개가 병렬로 구현하는 결정 기록(D-102)
