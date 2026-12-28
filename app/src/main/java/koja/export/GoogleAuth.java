@@ -261,6 +261,10 @@ public final class GoogleAuth {
             res = SheetsExporter.send(http, req, true);
         } catch (HttpTimeoutException e) {
             throw new IOException("구글 로그인 서버의 응답을 기다리다 시간이 지났습니다. 다시 시도하세요.", e);
+        } catch (IOException e) {
+            // ConnectException은 메시지가 비어 있어 그대로 두면 화면에 예외 이름만 보인다.
+            throw new IOException("구글 로그인 서버와 통신하지 못했습니다(" + e.getClass().getSimpleName()
+                    + "). 인터넷 연결을 확인하고 다시 시도하세요.", e);
         }
         JsonNode body;
         try {

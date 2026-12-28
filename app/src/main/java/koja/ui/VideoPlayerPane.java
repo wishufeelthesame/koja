@@ -1,5 +1,6 @@
 package koja.ui;
 
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import javafx.geometry.Insets;
@@ -10,7 +11,6 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import javafx.scene.media.Media;
-import javafx.scene.media.MediaException;
 import javafx.scene.media.MediaPlayer;
 import javafx.scene.media.MediaView;
 import javafx.util.Duration;
@@ -54,8 +54,9 @@ final class VideoPlayerPane extends BorderPane {
         }
         MediaPlayer player;
         try {
-            player = new MediaPlayer(new Media(video.toUri().toString()));
-        } catch (MediaException e) {
+            player = new MediaPlayer(new Media(mediaUrl(video.toUri())));
+        } catch (RuntimeException e) {
+            // MediaException 말고도 주소를 풀지 못하면 IllegalArgumentException 등이 온다. 재생만 포기하고 검수는 열려야 한다.
             videoMessage.setText("재생할 수 없는 영상입니다: " + video + "\n" + e.getMessage());
             return;
         }
@@ -75,6 +76,15 @@ final class VideoPlayerPane extends BorderPane {
         player.currentTimeProperty().addListener((obs, old, now) ->
                 timeLabel.setText(Timecode.format((long) now.toMillis())));
         mediaView.setMediaPlayer(player);
+    }
+
+    /**
+     * 윈도우 네트워크 경로(\\서버\공유)의 주소는 file://서버/공유/…인데 JavaFX는 서버 이름이 따로 있는 file: 주소를 열지 못한다.
+     * 서버 이름까지 경로에 넣은 file:////서버/공유/…로 바꾼다.
+     */
+    static String mediaUrl(URI video) {
+        String server = video.getRawAuthority();
+        return server == null ? video.toString() : "file:////" + server + video.getRawPath();
     }
 
     void seek(Long ms) {

@@ -18,6 +18,13 @@ class FfmpegTest {
     }
 
     @Test
+    void av1HardwareDecodeOnlyOnMac() {
+        assertEquals(List.of("-hwaccel", "videotoolbox"), Ffmpeg.av1Decode("Mac OS X"));
+        assertEquals(List.of(), Ffmpeg.av1Decode("Windows 11"));
+        assertEquals(List.of(), Ffmpeg.av1Decode("Linux"));
+    }
+
+    @Test
     void bundledOnMac(@TempDir Path dir) throws IOException {
         Path contents = dir.resolve("앱 폴더/koja.app/Contents");
         Path launcher = contents.resolve("MacOS/koja");

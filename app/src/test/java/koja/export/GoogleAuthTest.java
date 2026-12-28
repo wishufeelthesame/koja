@@ -282,6 +282,16 @@ class GoogleAuthTest {
         assertEquals("rt1", store.map.get(GoogleAuth.refreshKey("cid")));
     }
 
+    /** 오프라인이면 예외 이름이 아니라 할 일을 알리고 로그인은 남긴다. */
+    @Test
+    void offlineSaysToCheckTheNetworkAndKeepsLogin() {
+        store.put(GoogleAuth.refreshKey("cid"), "rt1");
+        tokenServer.stop(0);
+        IOException e = assertThrows(IOException.class, () -> auth.authorize(uri -> {}, Duration.ofSeconds(5), false));
+        assertTrue(e.getMessage() != null && e.getMessage().contains("인터넷 연결을 확인"), String.valueOf(e));
+        assertEquals("rt1", store.map.get(GoogleAuth.refreshKey("cid")));
+    }
+
     @Test
     void cancelDuringStalledTokenBodyReturnsAtOnce() throws Exception {
         store.put(GoogleAuth.refreshKey("cid"), "rt1");
