@@ -29,10 +29,11 @@ public final class SherpaModels {
             5_992_913L,
             "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079");
 
-    public static final ModelSpec CAMPPLUS_EMBEDDING = new ModelSpec(
+    public static final ModelSpec CAMPPLUS_EMBEDDING = ModelSpec.huggingFace(
             "sherpa/campplus_zh_en.onnx",
-            URI.create("https://github.com/k2-fsa/sherpa-onnx/releases/download/"
-                    + "speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"),
+            "csukuangfj/speaker-embedding-models",
+            "7829dca2f727a909e19d85983779c16db91a8f98",
+            "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
             28_281_165L,
             "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b");
 

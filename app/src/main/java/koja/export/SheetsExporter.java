@@ -87,6 +87,7 @@ public final class SheetsExporter {
     /**
      * 취소는 cancel을 켠 뒤 이 스레드를 interrupt한다. 남긴 것 없이 취소되면 {@link CancellationException},
      * 드라이브에 시트가 남았거나 남았을 수 있으면 취소했더라도 그 사실을 적은 {@link IOException}을 던진다.
+     * 다 쓴 뒤에는 {@link CancelToken#finish}로 완료를 확정해 늦은 취소를 받지 않는다.
      */
     public Result export(Project project, Optional<String> folder, String accessToken, CancelToken cancel,
             Consumer<String> onStep) throws IOException, InterruptedException {
@@ -112,7 +113,9 @@ public final class SheetsExporter {
             checkCancelled(cancel);
             onStep.accept(WRITING);
             write(project, id, accessToken);
-            checkCancelled(cancel);
+            if (!cancel.finish()) {
+                throw new CancellationException();
+            }
             return new Result(url, fallback);
         } catch (IOException | InterruptedException | RuntimeException e) {
             boolean cancelled = cancel.isCancelled() || e instanceof InterruptedException;

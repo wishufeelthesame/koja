@@ -1,13 +1,18 @@
 package koja.core;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import koja.core.Project.Flag;
 import koja.core.Project.Row;
 import koja.core.Project.RowKind;
 import tools.jackson.core.JacksonException;
@@ -28,8 +33,20 @@ public final class TranslationValidator {
      */
     public record Parsed(List<String> ja, String error) {}
 
-    // 뜻 없는 머뭇거림 음절. 네·응처럼 답으로 쓰는 음절은 넣지 않는다.
-    private static final String HESITATION = "어음아으흠엄에";
+    // 뜻 없는 머뭇거림 낱말. 네·응처럼 답으로 쓰는 음절은 넣지 않는다.
+    private static final Pattern HESITATION = Pattern.compile("[어음아으흠엄에]*");
+    // 그·저는 뜻 있는 말이기도 해서 원문이 말줄임표로 흐렸고 한 글자 낱말일 때만 머뭇거림으로 본다(저그…·그저…는 아니다).
+    private static final Pattern TRAILING_HESITATION = Pattern.compile("[어음아으흠엄에]*|[그저]");
+    private static final Pattern ELLIPSIS = Pattern.compile("…|‥|\\.{3}");
+    // 번역 대신 넣은 설명. 괄호 없는 ※나 （笑）는 정당한 번역에도 나와 보지 않는다.
+    private static final Pattern NOTE = Pattern.compile("[（(\\[［【〔]\\s*(?:※|訳注|訳者注|注[:：]|原文)");
+    private static final Pattern LATIN_OR_DIGITS = Pattern.compile("[a-z0-9]+");
+
+    // 아래 두 값은 추정이다(실측 전, D-109). 의심이면 다시 묻거나 표시만 하고 번역을 버리지는 않는다.
+    /** 한국어 글자 수 대비 일본어 글자 수의 보통 비율. */
+    private static final double USUAL_RATIO = Math.log(1.3);
+    /** 이어진 행들의 번역 길이가 제 원문보다 옆 행 원문에 이만큼 더 맞으면 밀린 것으로 의심한다. */
+    private static final double SHIFT_SCORE = 1.5;
 
     private TranslationValidator() {}
 
@@ -84,41 +101,133 @@ public final class TranslationValidator {
     }
 
     /**
-     * 번역 불량이면 이유, 아니면 null. 확실한 것만 본다(D-089): 비었거나, 한글이 남았거나(원문 복사·일부만 번역·한글을 인용한 해설문),
-     * 원문에 글자·숫자가 있는데 번역에 하나도 없는 것(`.`·`。`만 돌려줌). 라틴·숫자·괄호·※는 정당한 번역에도 나와 보지 않는다.
+     * 번역 불량이면 이유, 아니면 null. 확실한 것만 본다(D-089·D-109): 비었거나, 한글이 남았거나(원문 복사·일부만 번역·한글을 인용한
+     * 해설문), 괄호·※ 없는 원문에 괄호 해설(`（※…`·`（訳注…`)이 붙었거나, 원문에 글자·숫자가 있는데 번역에 하나도 없는 것(`.`·`。`만 돌려줌).
+     * 라틴·숫자·그 밖의 괄호·※는 정당한 번역에도 나와 보지 않는다.
      * 원문에 나온 용어의 용어집 표기는 한글이어도 지시대로 쓴 것이라 한글 검사에서 뺀다.
-     * 원문 글자가 모두 머뭇거림 음절이면 말줄임표 번역을 받아들인다.
+     * 원문 낱말이 모두 머뭇거림이면 말줄임표 번역을 받아들인다.
      */
     static String rowError(String ko, String ja, Glossary glossary) {
         if (blank(ja)) {
             return "가 비었습니다.";
         }
-        boolean[] term = new boolean[ja.length()];
-        // 원래 ja에서 긴 표기부터 구간을 잡는다. 지우고 다시 찾으면 지운 자리에 새로 생긴 문자열까지 예외가 된다.
-        glossary.matching(ko).stream().map(Glossary.Term::ja).filter(t -> !t.isEmpty()).distinct()
-                .sorted(Comparator.comparingInt(String::length).reversed()).forEach(t -> {
-                    for (int i = ja.indexOf(t); i >= 0; i = ja.indexOf(t, i + 1)) {
-                        boolean free = true;
-                        for (int k = i; k < i + t.length(); k++) {
-                            free &= !term[k];
-                        }
-                        if (free) {
-                            Arrays.fill(term, i, i + t.length(), true);
-                        }
-                    }
-                });
-        for (int i = 0; i < ja.length(); i++) {
-            if (!term[i] && Character.UnicodeScript.of(ja.charAt(i)) == Character.UnicodeScript.HANGUL) {
-                return "에 한글이 남았습니다.";
-            }
+        if (hangulOutsideTerms(ja, glossary.matching(ko))) {
+            return "에 한글이 남았습니다.";
         }
-        boolean hesitation = ko.codePoints().filter(TranslationValidator::content).allMatch(c -> HESITATION.indexOf(c) >= 0)
-                && (ja.contains("…") || ja.contains("‥") || ja.contains("..."));
+        if (NOTE.matcher(ja).find() && ko.codePoints().noneMatch(c -> "※（([［【〔".indexOf(c) >= 0)) {
+            return "에 번역이 아닌 해설이 있습니다.";
+        }
         if (ko.codePoints().anyMatch(TranslationValidator::content) && ja.codePoints().noneMatch(TranslationValidator::content)
-                && !hesitation) {
+                && !(ELLIPSIS.matcher(ja).find() && hesitation(ko))) {
             return "에 글자가 없습니다.";
         }
         return null;
+    }
+
+    /**
+     * ja를 한글 아닌 글자와 용어의 지정 표기만으로 처음부터 끝까지 이을 수 없는지. 표기가 맞붙어 있어도(마법+탄막) 등록 순서·길이와
+     * 상관없이 판정하고, 표기 조각이 섞여 새로 생긴 한글(달+별빛+빛)은 용어로 보지 않는다.
+     */
+    private static boolean hangulOutsideTerms(String ja, List<Glossary.Term> terms) {
+        boolean[] reached = new boolean[ja.length() + 1];
+        reached[0] = true;
+        for (int i = 0; i < ja.length(); i++) {
+            if (!reached[i]) {
+                continue;
+            }
+            if (Character.UnicodeScript.of(ja.charAt(i)) != Character.UnicodeScript.HANGUL) {
+                reached[i + 1] = true;
+            }
+            for (Glossary.Term t : terms) {
+                if (ja.startsWith(t.ja(), i)) {
+                    reached[i + t.ja().length()] = true;
+                }
+            }
+        }
+        return !reached[ja.length()];
+    }
+
+    private static boolean hesitation(String ko) {
+        Pattern word = ELLIPSIS.matcher(ko).find() ? TRAILING_HESITATION : HESITATION;
+        return Arrays.stream(ko.split("[^\\p{L}\\p{N}]+")).allMatch(w -> word.matcher(w).matches());
+    }
+
+    /**
+     * 번역 길이가 원문과 크게 어긋나는지(D-109). 옆 행 내용이 들어왔거나 지어낸 번역일 수 있지만 확실하지는 않다.
+     */
+    public static boolean lengthOff(String ko, String ja) {
+        int k = length(ko);
+        int j = length(ja);
+        return j > 3 * k + 8 || k > 4 * j + 8;
+    }
+
+    /**
+     * 한 묶음의 번역이 옆 행으로 밀린 것으로 의심되는지(D-109). ko·ja는 같은 순서이고, 불량이라 뺀 행의 ja는 null이다.
+     * 길이가 크게 어긋난 행이 있거나, 원문의 용어·영문·숫자가 옆 행 번역에만 있거나, 이어진 행들의 길이가 옆 행 원문과 더 잘 맞으면 참이다.
+     * 틀리게 의심해도 행을 하나씩 다시 물을 뿐이다.
+     */
+    public static boolean shifted(List<String> ko, List<String> ja, Glossary glossary) {
+        List<Set<String>> marks = ko.stream().map(k -> marks(k, glossary)).toList();
+        for (int d : new int[] { 1, -1 }) {
+            double score = 0;
+            for (int i = 0; i < ja.size(); i++) {
+                String own = ja.get(i);
+                if (own != null && lengthOff(ko.get(i), own)) {
+                    return true;
+                }
+                int near = i + d;
+                if (own == null || near < 0 || near >= ja.size()) {
+                    score = 0;
+                    continue;
+                }
+                if (ja.get(near) != null && marks.get(i).stream().anyMatch(m -> !hasMark(own, m)
+                        && hasMark(ja.get(near), m) && !marks.get(near).contains(m))) {
+                    return true;
+                }
+                score = Math.max(0, score + mismatch(ko.get(i), own) - mismatch(ko.get(near), own));
+                if (score >= SHIFT_SCORE) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 번역에 그대로 나올 표기: 원문에 나온 용어의 지정 표기와 영문·숫자 토막. */
+    private static Set<String> marks(String ko, Glossary glossary) {
+        Set<String> out = new HashSet<>();
+        glossary.matching(ko).forEach(t -> out.add(normalize(t.ja())));
+        Matcher m = LATIN_OR_DIGITS.matcher(normalize(ko));
+        while (m.find()) {
+            out.add(m.group());
+        }
+        return out;
+    }
+
+    // 10에 든 1처럼 다른 토막의 일부는 세지 않는다.
+    private static boolean hasMark(String ja, String mark) {
+        return Pattern.compile("(?<![a-z0-9])" + Pattern.quote(mark) + "(?![a-z0-9])").matcher(normalize(ja)).find();
+    }
+
+    private static String normalize(String s) {
+        return Normalizer.normalize(s, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+    }
+
+    private static double mismatch(String ko, String ja) {
+        return Math.abs(Math.log((length(ja) + 1.0) / (length(ko) + 1.0)) - USUAL_RATIO);
+    }
+
+    // 글자·숫자 수. ㅋㅋㅋ·어, 어, 어처럼 되풀이한 글자는 번역에서 줄어드는 것이 정상이라 한 번만 센다.
+    private static int length(String s) {
+        int n = 0;
+        int prev = -1;
+        for (int c : s.codePoints().filter(TranslationValidator::content).toArray()) {
+            if (c != prev) {
+                n++;
+            }
+            prev = c;
+        }
+        return n;
     }
 
     // 원 숫자(①)·로마 숫자(Ⅳ)는 isLetterOrDigit 밖이라 숫자 범주를 함께 본다.
@@ -131,6 +240,11 @@ public final class TranslationValidator {
      * 번역을 ja에만 넣은 새 행 목록. 번역 대상이 아닌 행(QUESTION_JA, 이미 ja가 있는 행)이나 없는 id를 가리키면 거부한다.
      */
     public static List<Row> apply(List<Row> rows, Map<String, String> ja) {
+        return apply(rows, ja, Set.of());
+    }
+
+    /** unsure에 든 행은 번역이 원문과 맞는지 확실하지 않아 TEXT_UNSURE도 단다(D-109). 원문·시간·segIds는 그대로다. */
+    public static List<Row> apply(List<Row> rows, Map<String, String> ja, Set<String> unsure) {
         Set<String> used = new HashSet<>();
         List<Row> out = new ArrayList<>(rows.size());
         for (Row r : rows) {
@@ -142,7 +256,15 @@ public final class TranslationValidator {
             if (!needsTranslation(r) || !used.add(r.id())) {
                 throw new IllegalArgumentException("번역 대상이 아닌 행입니다: " + r.id());
             }
-            out.add(new Row(r.id(), r.kind(), r.startMs(), r.speakerId(), r.ko(), t, r.segIds(), r.flags()));
+            List<Flag> flags = r.flags();
+            if (unsure.contains(r.id())) {
+                Set<Flag> marked = EnumSet.of(Flag.TEXT_UNSURE);
+                if (flags != null) {
+                    marked.addAll(flags);
+                }
+                flags = List.copyOf(marked);
+            }
+            out.add(new Row(r.id(), r.kind(), r.startMs(), r.speakerId(), r.ko(), t, r.segIds(), flags));
         }
         if (!used.equals(ja.keySet())) {
             throw new IllegalArgumentException("없는 행 id입니다: " + ja.keySet().stream().filter(id -> !used.contains(id)).toList());
@@ -151,7 +273,7 @@ public final class TranslationValidator {
     }
 
     // String.isBlank는 줄 바꿈 없는 공백(U+00A0) 같은 문자를 공백으로 보지 않는다.
-    private static boolean blank(String s) {
+    public static boolean blank(String s) {
         return s == null || s.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c));
     }
 

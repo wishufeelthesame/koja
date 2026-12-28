@@ -64,6 +64,8 @@ JavaFX 앱
 2. OAuth 동의 화면을 설정한다. 앱을 Production으로 게시하지 않으면(Testing) 테스트 사용자에 자기 계정을 넣어야 하고, 7일마다 다시 로그인해야 한다.
 3. **데스크톱 앱** 유형의 OAuth 클라이언트를 만들어 ID와 시크릿을 내보내기 창에 넣는다. 로그인에 성공하면 OS 보관소(맥 Keychain, 윈도우 DPAPI)에 저장한다. 환경 변수 `KOJA_GOOGLE_CLIENT_ID`·`KOJA_GOOGLE_CLIENT_SECRET`이 있으면 그 값을 먼저 쓴다.
 
+내보내기 창의 **로그아웃**은 이 컴퓨터에 저장된 로그인만 지운다. 앱이 받은 권한까지 없애려면 구글 계정의 [서드 파티 앱 및 서비스](https://myaccount.google.com/connections)에서 연결을 삭제한다.
+
 ## 개발
 
 맥에서 개발한다. 윈도우 CUDA 경로는 맥에서 테스트할 수 없으므로 윈도우 실기에서 확인한다.
@@ -84,7 +86,7 @@ JavaFX 앱
    xattr -dr com.apple.quarantine /Applications/koja.app
    ```
 
-가져오기가 끝나면 바로 전사·화자 구분·구조화·번역을 돌린다. 처음 한 번은 로컬 모델 5개(기본 약 6.6GB: whisper large-v3-turbo·Silero VAD·pyannote 분할·CAM++ 약 1.7GB + 구조화·번역 LLM Gemma 4 E4B 약 5.0GB, 설정에서 26B 선택 가능)와 윈도우 엔진(whisper·cuda·llama 약 1.09GB)을 받을지 묻고 데이터 폴더의 `models/`·`engines/`에 받는다. 취소하거나 실패하면 **처리 → 전사·화자 구분·구조화·번역 실행**(Ctrl/Cmd+R)으로 끝난 단계 다음부터 이어 한다. 로컬 LLM 모델과 게임 용어집은 **파일 → 설정…**(Ctrl/Cmd+,)에서 바꾼다. 개발 중 `whisper-server`·`llama-server`는 번들, `KOJA_WHISPER_SERVER`·`KOJA_LLAMA_SERVER`, 받아 둔 `engines/`, `PATH` 순서로 찾는다.
+가져오기가 끝나면 바로 전사·화자 구분·구조화·번역을 돌린다. 처음 한 번은 로컬 모델 5개(기본 약 6.6GB: whisper large-v3-turbo·Silero VAD·pyannote 분할·CAM++ 약 1.7GB + 구조화·번역 LLM Gemma 4 E4B 약 5.0GB, 설정에서 26B 선택 가능)와 윈도우 엔진(whisper·cuda·llama 약 1.09GB)을 받을지 묻고 데이터 폴더의 `models/`·`engines/`에 받는다. 취소하거나 실패하면 **처리 → 전사·화자 구분·구조화·번역 실행**(Ctrl/Cmd+R)으로 끝난 단계 다음부터 이어 한다. 번역은 묶음마다 저장해 저장된 행은 남고, 나머지만 이어 번역한다. 모두 끝난 뒤 같은 메뉴를 누르면 일본어가 빈 행만 다시 번역할 수 있다. 로컬 LLM 모델과 게임 용어집은 **파일 → 설정…**(Ctrl/Cmd+,)에서 바꾼다. 개발 중 `whisper-server`·`llama-server`는 번들, `KOJA_WHISPER_SERVER`·`KOJA_LLAMA_SERVER`, 받아 둔 `engines/`, `PATH` 순서로 찾는다.
 
 가져오기에는 ffmpeg가 필요하다. 개발 중에는 `PATH`의 `ffmpeg`를 쓰고, 다른 것을 쓰려면 환경 변수 `KOJA_FFMPEG`에 경로를 준다. 설치판에는 LGPL 빌드가 들어 있다(D-037·D-042).
 

@@ -19,20 +19,26 @@ import javafx.event.Event;
 import javafx.event.EventType;
 import javafx.geometry.Bounds;
 import javafx.geometry.Orientation;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.ScrollBar;
 import javafx.scene.control.TableCell;
+import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
+import javafx.scene.control.TitledPane;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
+import javafx.scene.input.PickResult;
 import koja.core.Project;
 import koja.core.Project.Row;
 import koja.core.Project.RowKind;
+import koja.core.Project.SttSegment;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -442,6 +448,87 @@ class ReviewViewTest {
             assertEquals("첫째", cell(0, KO).getText());
             assertEquals("고침", cell(1, KO).getText());
             assertEquals("直し", cell(1, JA).getText());
+            return null;
+        });
+    }
+
+    private Button button(String text) {
+        return view.lookupAll(".button").stream().filter(n -> n instanceof Button b && text.equals(b.getText()))
+                .map(n -> (Button) n).findFirst().orElseThrow();
+    }
+
+    /** 마우스를 올렸을 때 뜨는 안내문. 비활성 단추는 마우스를 받지 않으므로 그 자리에서 실제로 잡히는 노드에서 찾는다. */
+    private String tooltipOver(Button button) throws Exception {
+        Bounds b = button.localToScene(button.getBoundsInLocal());
+        Method pick = Scene.class.getDeclaredMethod("pick", double.class, double.class);
+        pick.setAccessible(true);
+        Node node = ((PickResult) pick.invoke(view.getScene(), b.getCenterX(), b.getCenterY())).getIntersectedNode();
+        return node.getProperties().get("javafx.scene.control.Tooltip") instanceof Tooltip t ? t.getText() : null;
+    }
+
+    @Test
+    void disabledButtonsShowReason() throws Exception {
+        fx(() -> {
+            view.show(project(List.of(
+                    new Row("r1", RowKind.QUESTION_JA, null, null, null, "質問", List.of(), List.of()),
+                    new Row("r2", RowKind.LINE, 0L, null, "말", null, List.of(1), List.of()),
+                    new Row("r3", RowKind.LINE, 500L, null, "말", null, List.of(2), List.of()))), dir.resolve("project.json"));
+            table.getSelectionModel().select(0);
+            layout();
+            assertTrue(button("숨기기").isDisabled());
+            assertEquals(ReviewEdits.HIDE_NEEDS_SEGMENT, tooltipOver(button("숨기기")));
+            assertTrue(button("아래와 병합").isDisabled());
+            assertEquals(RowSplitMerge.QUESTION_JA_MERGE, tooltipOver(button("아래와 병합")));
+
+            table.getSelectionModel().select(1);
+            layout();
+            for (String text : List.of("숨기기", "아래와 병합")) {
+                assertFalse(button(text).isDisabled());
+                assertNull(tooltipOver(button(text)));
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void restoringSelectsRestoredRow() throws Exception {
+        List<SttSegment> segments = List.of(new SttSegment(2, 2_000, 2_900, "숨긴 말", "ko", null));
+        Project shown = project(60, "원문");
+        List<Row> rows = new ArrayList<>(shown.rows());
+        rows.remove(2);
+        Project hidden = new Project(shown.version(), shown.source(), shown.meta(), null, List.of(), segments, rows,
+                List.of(2), null, Map.of());
+        fx(() -> {
+            view.show(hidden, dir.resolve("project.json"));
+            table.getSelectionModel().select(30);
+            TitledPane pane = (TitledPane) view.lookup(".titled-pane");
+            pane.setExpanded(true);
+            layout();
+            ((TableView<?>) pane.getContent().lookup(".table-view")).getSelectionModel().select(0);
+            button("선택 구간 행으로 되살리기").fire();
+            layout();
+            assertEquals("rs2", table.getSelectionModel().getSelectedItem().id());
+            assertEquals(2, table.getSelectionModel().getSelectedIndex());
+            assertTrue(cell(2, KO).isVisible());
+            // 되살리기를 바로 되돌릴 수 있다. 고친 것이 없어 확인창도 뜨지 않는다.
+            assertFalse(ReviewEdits.willLoseEditsOnHide(view.edited(), 2, null));
+            button("숨기기").fire();
+            assertEquals(hidden, view.edited());
+            return null;
+        });
+    }
+
+    @Test
+    void emptyLinesHaveNoRowMenu() throws Exception {
+        fx(() -> {
+            view.show(project(2, "원문"), dir.resolve("project.json"));
+            layout();
+            List<TableRow<?>> lines = new ArrayList<>();
+            table.lookupAll(".table-row-cell").forEach(n -> lines.add((TableRow<?>) n));
+            assertTrue(lines.stream().anyMatch(TableRow::isEmpty));
+            for (TableRow<?> line : lines) {
+                assertEquals(line.isEmpty(), line.getContextMenu() == null);
+            }
             return null;
         });
     }

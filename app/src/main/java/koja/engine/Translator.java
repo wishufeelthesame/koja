@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.DoubleConsumer;
 import koja.core.Glossary;
 import koja.core.Project.Row;
@@ -22,6 +23,7 @@ import koja.engine.LlmClient.Request;
  * 7단계 번역(D-080): 번역할 한국어 행을 이어진 것끼리 8행까지 묶어 앞 4행 문맥·용어집·화자와 함께 묻는다(poc/translate.py와 같은 크기).
  * 응답은 TranslationValidator로 검증하고, 틀리면 최신 오류를 덧붙여 한 번 더 묻고, 그래도 틀리면 행 하나씩 묻는다
  * (id는 맞고 일부 행 번역만 불량이면 그 행만, D-089). 그 답도 불량이면 앞 문맥을 빼고 마지막으로 한 번 더 묻는다(D-099).
+ * 번역이 옆 행으로 밀린 것으로 의심되는 묶음은 바로 행 하나씩 묻고, 그래도 확실하지 않으면 번역을 두고 TEXT_UNSURE를 단다(D-109).
  * 그래도 못 받은 행은 ja를 비워 둔다(모르면 비움, 절대 규칙 2).
  */
 public final class Translator {
@@ -33,13 +35,28 @@ public final class Translator {
     /** 실행 통계. 평가·로그용이다. */
     public record Stats(int batches, int firstTry, int retries, int fallbackBatches, int failedRows) {}
 
-    /** rows는 입력 행에 ja만 채운 것, translations는 이번에 채운 행 id → ja(행 순서). */
+    /** rows는 입력 행에 ja만 채운 것(확실하지 않은 행은 TEXT_UNSURE도), translations는 이번에 채운 행 id → ja(행 순서). */
     public record Result(List<Row> rows, Map<String, String> translations, Stats stats) {}
+
+    /** 묶음 하나를 끝낼 때마다 그때까지 번역한 전체 행을 받는다(D-108). 저장 실패·취소는 그대로 던져 번역을 멈춘다. */
+    @FunctionalInterface
+    public interface Checkpoint {
+        void save(List<Row> rows) throws IOException, InterruptedException;
+    }
+
+    /** 묶음 답(batch 순서, 못 받은 행은 null). suspect면 밀린 것으로 의심되는 답이라 하나씩 물어 못 받을 때만 쓴다. */
+    private record Answer(List<String> ja, boolean suspect) {}
 
     private Translator() {}
 
     public static Result run(LlmClient llm, List<Row> rows, List<Speaker> speakers, Glossary glossary,
             DoubleConsumer progress) throws IOException, InterruptedException {
+        return run(llm, rows, speakers, glossary, progress, r -> {});
+    }
+
+    /** 마지막 묶음 뒤에는 checkpoint를 부르지 않는다. 호출자가 결과를 완료 표시와 함께 저장한다. */
+    public static Result run(LlmClient llm, List<Row> rows, List<Speaker> speakers, Glossary glossary,
+            DoubleConsumer progress, Checkpoint checkpoint) throws IOException, InterruptedException {
         List<List<Integer>> batches = batches(rows);
         int total = batches.stream().mapToInt(List::size).sum();
         // 다음 묶음의 문맥에 앞 묶음 번역이 보이도록 진행하면서 고친다.
@@ -53,44 +70,52 @@ public final class Translator {
             }
             progress.accept((double) finished / total);
             st[0]++;
-            List<String> ja;
+            int filled = done.size();
+            Answer answer;
             try {
-                ja = ask(llm, working, batch, speakers, glossary, CONTEXT, st);
+                answer = ask(llm, working, batch, speakers, glossary, CONTEXT, st);
             } catch (ContextLengthExceededException | OutputTruncatedException e) {
-                ja = null;
+                answer = new Answer(Collections.nCopies(batch.size(), null), false);
             }
-            if (ja != null && ja.stream().allMatch(Objects::nonNull)) {
-                for (int k = 0; k < batch.size(); k++) {
-                    fill(working, done, batch.get(k), ja.get(k));
+            // 번역 불량으로 막힌 행만 하나씩 묻고, 같은 묶음에서 검증을 통과한 번역은 그대로 쓴다. 밀림이 의심되면 모두 하나씩 묻는다.
+            boolean fallback = false;
+            for (int k = 0; k < batch.size(); k++) {
+                int i = batch.get(k);
+                String ko = working.get(i).ko();
+                String t = answer.ja().get(k);
+                boolean unsure = answer.suspect() || t != null && TranslationValidator.lengthOff(ko, t);
+                if (t == null || unsure) {
+                    fallback = true;
+                    String one = askOne(llm, working, i, speakers, glossary, batch.size() == 1);
+                    if (one != null) {
+                        t = one;
+                        unsure = TranslationValidator.lengthOff(ko, one);
+                    }
                 }
-            } else {
+                if (t == null) {
+                    st[4]++;
+                } else {
+                    fill(working, done, i, t, unsure);
+                }
+            }
+            if (fallback) {
                 st[3]++;
-                // 번역 불량으로 막힌 행만 하나씩 묻고, 같은 묶음에서 검증을 통과한 번역은 그대로 쓴다.
-                for (int k = 0; k < batch.size(); k++) {
-                    int i = batch.get(k);
-                    String t = ja == null ? null : ja.get(k);
-                    if (t == null) {
-                        List<String> one = askOne(llm, working, i, speakers, glossary, batch.size() == 1);
-                        t = one == null ? null : one.getFirst();
-                    }
-                    if (t == null) {
-                        st[4]++;
-                    } else {
-                        fill(working, done, i, t);
-                    }
-                }
             }
             finished += batch.size();
+            if (finished < total && done.size() > filled) {
+                checkpoint.save(List.copyOf(working));
+            }
         }
         progress.accept(1);
-        return new Result(TranslationValidator.apply(rows, done), Collections.unmodifiableMap(done),
+        return new Result(List.copyOf(working), Collections.unmodifiableMap(done),
                 new Stats(st[0], st[1], st[2], st[3], st[4]));
     }
 
-    private static void fill(List<Row> working, Map<String, String> done, int i, String ja) {
+    private static void fill(List<Row> working, Map<String, String> done, int i, String ja, boolean unsure) {
         Row r = working.get(i);
         done.put(r.id(), ja);
-        working.set(i, TranslationValidator.apply(List.of(r), Map.of(r.id(), ja)).getFirst());
+        working.set(i, TranslationValidator.apply(List.of(r), Map.of(r.id(), ja), unsure ? Set.of(r.id()) : Set.of())
+                .getFirst());
     }
 
     /**
@@ -117,17 +142,19 @@ public final class Translator {
     }
 
     /**
-     * 행 하나를 한 번 묻는다. 컨텍스트를 넘거나 응답이 잘리거나(긴 문맥이 출력 자리를 먹은 경우, D-067) 번역이 불량이면(D-099)
-     * 원문은 그대로 두고 앞 문맥만 빼서 한 번 더 묻는다. 온도 0이라 같은 문맥을 다시 보내면 같은 실패가 되풀이되기 쉽다.
-     * contextFailed면 문맥을 넣은 같은 요청이 이미 실패한 것(한 행짜리 묶음)이라 바로 문맥 없이 묻는다.
+     * 행 하나를 한 번 묻는다. 컨텍스트를 넘거나 응답이 잘리거나(긴 문맥이 출력 자리를 먹은 경우, D-067) 번역이 불량이거나(D-099) 길이가
+     * 원문과 크게 어긋나면(D-109) 원문은 그대로 두고 앞 문맥만 빼서 한 번 더 묻는다. 온도 0이라 같은 문맥을 다시 보내면 같은 실패가
+     * 되풀이되기 쉽다. contextFailed면 문맥을 넣은 같은 요청이 이미 실패한 것(한 행짜리 묶음)이라 바로 문맥 없이 묻는다.
+     * 못 받으면 null. 길이가 어긋난 답도 다른 답이 없으면 돌려준다.
      */
-    private static List<String> askOne(LlmClient llm, List<Row> rows, int i, List<Speaker> speakers, Glossary glossary,
+    private static String askOne(LlmClient llm, List<Row> rows, int i, List<Speaker> speakers, Glossary glossary,
             boolean contextFailed) throws IOException, InterruptedException {
+        String withContext = null;
         if (!contextFailed) {
             try {
-                List<String> ja = ask(llm, rows, List.of(i), speakers, glossary, CONTEXT, null);
-                if (ja.getFirst() != null) {
-                    return ja;
+                withContext = ask(llm, rows, List.of(i), speakers, glossary, CONTEXT, null).ja().getFirst();
+                if (withContext != null && !TranslationValidator.lengthOff(rows.get(i).ko(), withContext)) {
+                    return withContext;
                 }
             } catch (ContextLengthExceededException | OutputTruncatedException e) {
                 // 아래에서 문맥을 빼고 다시 묻는다.
@@ -135,12 +162,13 @@ public final class Translator {
         }
         // 첫 행은 앞 문맥이 없어 문맥을 빼도 같은 요청이다.
         if (i == 0) {
-            return null;
+            return withContext;
         }
         try {
-            return ask(llm, rows, List.of(i), speakers, glossary, 0, null);
+            String plain = ask(llm, rows, List.of(i), speakers, glossary, 0, null).ja().getFirst();
+            return plain == null ? withContext : plain;
         } catch (ContextLengthExceededException | OutputTruncatedException e) {
-            return null;
+            return withContext;
         }
     }
 
@@ -148,9 +176,11 @@ public final class Translator {
      * 번역(batch 순서). 끝까지 검증을 통과하지 못한 행은 null이다. id·순서가 맞은 응답에서 통과한 행은 다음 시도가 깨져도(id 오류·출력 잘림·
      * 재시도 문구로 인한 컨텍스트 초과) 남긴다(D-089). 첫 요청의 컨텍스트 초과는 같은 요청을 다시 보내지 않고 그대로 던진다(D-067).
      * 출력 잘림은 여러 행 묶음이면 검증 실패로 다시 묻고, 한 행이면 던진다.
+     * 밀린 것으로 의심되는 응답은 묶음째 다시 묻지 않는다. 다시 받은 답이 일부만 밀리면 검출하지 못할 수 있다(D-109).
+     * 재시도에서 의심되면 앞 응답에서 통과한 행도 의심한다.
      * st가 null이면 행 하나씩 묻는 대체 경로라 한 번만 묻고 통계를 세지 않는다.
      */
-    private static List<String> ask(LlmClient llm, List<Row> rows, List<Integer> batch, List<Speaker> speakers,
+    private static Answer ask(LlmClient llm, List<Row> rows, List<Integer> batch, List<Speaker> speakers,
             Glossary glossary, int context, int[] st) throws IOException, InterruptedException {
         List<String> ids = TranslationPrompts.ids(rows, batch);
         String schema = TranslationPrompts.schema(ids);
@@ -164,11 +194,20 @@ public final class Translator {
             try {
                 TranslationValidator.Parsed p = TranslationValidator.parse(
                         llm.complete(Request.withSchema(messages, schema, MAX_TOKENS)).content(), ids, ko, glossary);
+                if (batch.size() > 1 && p.ja() != null && TranslationValidator.shifted(ko, p.ja(), glossary)) {
+                    // 앞 응답에서 통과한 행도 같은 묶음 답이라 함께 의심한다. 그때는 옆 행이 불량이라 밀림이 안 보였을 수 있다.
+                    for (int k = 0; k < passed.length; k++) {
+                        if (passed[k] == null) {
+                            passed[k] = p.ja().get(k);
+                        }
+                    }
+                    return new Answer(Arrays.asList(passed), true);
+                }
                 if (p.error() == null) {
                     if (st != null && attempt == 0) {
                         st[1]++;
                     }
-                    return p.ja();
+                    return new Answer(p.ja(), false);
                 }
                 if (p.ja() != null) {
                     for (int k = 0; k < passed.length; k++) {
@@ -198,6 +237,8 @@ public final class Translator {
             retry.add(TranslationPrompts.retry(error, ids));
             messages = retry;
         }
-        return Arrays.asList(passed);
+        // 두 응답에서 통과한 행을 합쳐야 보이는 밀림도 있다.
+        List<String> joined = Arrays.asList(passed);
+        return new Answer(joined, batch.size() > 1 && TranslationValidator.shifted(ko, joined, glossary));
     }
 }

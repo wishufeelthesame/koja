@@ -4,7 +4,6 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -126,9 +125,8 @@ public final class LlamaServer {
         if (windowsPath == null || windowsPath.isBlank()) {
             return null;
         }
-        List<String> candidates = executable.toLowerCase(Locale.ROOT).endsWith(".exe")
-                ? List.of(executable)
-                : List.of(executable, executable + ".exe");
+        // CreateProcess처럼 확장자가 없으면 .exe만 찾는다. 같은 이름의 확장자 없는 스크립트는 실행되지 않는다.
+        String fileName = executable.contains(".") ? executable : executable + ".exe";
         for (String entry : windowsPath.split(";")) {
             String dirText = entry.trim();
             if (dirText.length() >= 2 && dirText.startsWith("\"") && dirText.endsWith("\"")) {
@@ -143,11 +141,9 @@ public final class LlamaServer {
             } catch (InvalidPathException ignored) {
                 continue;
             }
-            for (String candidate : candidates) {
-                Path file = dir.resolve(candidate);
-                if (Files.isRegularFile(file)) {
-                    return file.toAbsolutePath().normalize().getParent();
-                }
+            Path file = dir.resolve(fileName);
+            if (Files.isRegularFile(file)) {
+                return file.toAbsolutePath().normalize().getParent();
             }
         }
         return null;

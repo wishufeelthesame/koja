@@ -10,6 +10,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -45,7 +46,7 @@ import koja.runtime.EngineStore;
 import koja.runtime.ModelStore;
 import koja.runtime.ModelStore.CancelToken;
 import koja.runtime.ModelStore.ModelSpec;
-import koja.runtime.ProjectLock;
+import koja.runtime.WhisperServer;
 
 /**
  * 처리 창: 빠진 모델·엔진(윈도우)을 받고(처음 한 번) STT → 화자 구분 → 5단계 구조화 → 7단계 번역을 돌린다(D-072·D-074·D-078·D-080·D-081·D-087).
@@ -86,9 +87,9 @@ final class PipelineDialog {
             alert(owner, Alert.AlertType.ERROR, "처리할 수 없습니다", "가져오기로 만든 프로젝트가 아닙니다. 파일 → 가져오기로 영상을 가져오세요.");
             return;
         }
-        // rows.json이 손상되었거나 project.json과 불일치하면 확인 후 잠금 안에서 교체한다(접근 오류는 삭제하지 않고 중단).
+        // rows.json이 손상되었거나 project.json과 불일치하면 확인 후 다시 만든다. 옛 파일은 새 결과를 저장할 때 바뀐다(D-110).
         RowsFileCheck rowsCheck = inspectRowsFile(projectFile, project);
-        boolean replaceInvalidRows = false;
+        Set<String> redo = Set.of();
         if (rowsCheck.state() == RowsFileState.ACCESS_ERROR) {
             alert(owner, Alert.AlertType.ERROR, "처리할 수 없습니다",
                     "rows.json 파일에 접근할 수 없습니다(" + rowsCheck.detail()
@@ -107,13 +108,24 @@ final class PipelineDialog {
             if (!confirm(owner, title, message)) {
                 return;
             }
-            replaceInvalidRows = true;
+            redo = Set.of(Pipeline.ROWS);
             rebuildsRows = true;
             translate = true;
         } else if (hasSavedReviewState(project) && rebuildsRows && !confirm(owner, "행 다시 만들기",
                 "저장된 검수 내용(행 " + project.rows().size() + "개, 숨긴 구간 " + project.ignoredSegIds().size()
                         + "개)을 구조화·번역 결과로 새로 만듭니다. 계속할까요?")) {
             return;
+        }
+        // 번역까지 끝났는데 일본어가 빈 행이 남았으면 그 행만 다시 번역할지 묻는다(D-108).
+        long untranslated = project.rows().stream().filter(TranslationValidator::needsTranslation).count();
+        if (!rebuildsRows && !translate && untranslated > 0) {
+            if (!confirm(owner, "번역이 빈 행 다시 번역", "모든 단계가 끝났고, 일본어 칸이 빈 행이 " + untranslated
+                    + "개 있습니다. 이 행만 다시 번역할까요?\n"
+                    + "이미 채워진 번역은 바꾸지 않습니다. 일부러 비워 둔 칸도 함께 채워집니다.")) {
+                return;
+            }
+            redo = Set.of(Pipeline.TRANSLATE);
+            translate = true;
         }
         // 모델 다운로드를 시작하기 전에 오디오 존재를 먼저 본다(더미 프로젝트 등).
         if ((stt || diar) && !Files.isRegularFile(projectFile.toAbsolutePath().resolveSibling(ProjectFiles.AUDIO))) {
@@ -129,7 +141,7 @@ final class PipelineDialog {
         String glossaryId = resolveGlossaryId(settingsResult.settings());
         // 모델·엔진 다운로드 필요 여부를 구조화·번역 둘 다 기준으로 판정한다(발언 0개·번역 대상 0행이면 LLM 미사용, D-074·D-080).
         boolean needLlmDownload = needsLlm(rebuildsRows, translate, stt, projectFile, project);
-        boolean deleteInvalidRowsInLock = replaceInvalidRows;
+        Set<String> redoStages = redo;
 
         Path modelsDir;
         Path enginesDir;
@@ -146,6 +158,14 @@ final class PipelineDialog {
         if (translate) {
             try {
                 validateGlossary(glossaryId, glossaryDir);
+            } catch (IOException e) {
+                alert(owner, Alert.AlertType.ERROR, "처리할 수 없습니다", e.getMessage());
+                return;
+            }
+        }
+        if (stt) {
+            try {
+                WhisperServer.requireExecutable();
             } catch (IOException e) {
                 alert(owner, Alert.AlertType.ERROR, "처리할 수 없습니다", e.getMessage());
                 return;
@@ -202,12 +222,9 @@ final class PipelineDialog {
                     store.ensureDownloaded(spec, (done, unused) -> updateProgress(offset + done, total), token);
                     before += spec.expectedSize();
                 }
-                if (deleteInvalidRowsInLock) {
-                    deleteInvalidRowsIfStillNeeded(projectFile, expectedStamp);
-                }
                 Pipeline.Opener<LlmClient> llmOpener = openLlm(store, llmModel);
                 return executePipeline(projectFile, LocalEngines.transcriber(store), LocalEngines.diarizer(store),
-                        llmOpener, glossaryId, glossaryDir, expectedStamp, (stage, f) -> {
+                        llmOpener, glossaryId, glossaryDir, expectedStamp, redoStages, (stage, f) -> {
                             updateMessage(label(stage, llmModel));
                             updateProgress(f < 0 ? -1 : f, 1);
                         });
@@ -261,12 +278,7 @@ final class PipelineDialog {
             } else {
                 alert(owner, cancelled ? Alert.AlertType.INFORMATION : Alert.AlertType.ERROR,
                         cancelled ? "취소했습니다" : "처리에 실패했습니다",
-                        (cancelled ? "" : (t.getMessage() == null ? t.toString() : t.getMessage()) + "\n\n")
-                                + "끝난 단계와 받은 모델은 남아 있습니다. 다시 실행하면 이어서 합니다(처리 → 전사·화자 구분·구조화·번역 실행)."
-                                + (cancelled ? "" : "\n오류가 " + ProjectFiles.STT + "·" + ProjectFiles.DIAR + "·"
-                                        + ProjectFiles.ROWS + "·" + ProjectFiles.TRANSLATION
-                                        + "의 형식·내용이 잘못됐다는 것이면 그 파일을 지우고 다시 실행하면 그 단계부터 다시 합니다."
-                                        + " 권한·잠금 오류면 지우지 말고 원인을 해결한 뒤 다시 실행하세요."));
+                        stoppedMessage(cancelled, t));
             }
             // 끝난 단계가 디스크에 저장됐다. 화면이 옛 프로젝트를 들고 있으면 저장할 때 그 완료 표시를 덮는다.
             onStopped.run();
@@ -274,6 +286,17 @@ final class PipelineDialog {
 
         dialog.show();
         worker.start();
+    }
+
+    /** 취소·실패 안내. 중간 저장은 실패해도 번역을 이어 가므로(D-108) 번역한 묶음이 모두 남았다고 말하지 않는다. */
+    static String stoppedMessage(boolean cancelled, Throwable t) {
+        return (cancelled ? "" : (t.getMessage() == null ? t.toString() : t.getMessage()) + "\n\n")
+                + "끝난 단계, 저장된 번역, 받은 모델은 남아 있습니다. 다시 실행하면 이어서 합니다(처리 → 전사·화자 구분·구조화·번역 실행)."
+                + " 저장하지 못한 번역은 그때 다시 번역합니다."
+                + (cancelled ? "" : "\n오류가 " + ProjectFiles.STT + "·" + ProjectFiles.DIAR + "·"
+                        + ProjectFiles.ROWS + "·" + ProjectFiles.TRANSLATION
+                        + "의 형식·내용이 잘못됐다는 것이면 그 파일을 지우고 다시 실행하면 그 단계부터 다시 합니다."
+                        + " 권한·잠금 오류면 지우지 말고 원인을 해결한 뒤 다시 실행하세요.");
     }
 
     static boolean hasSavedReviewState(Project project) {
@@ -311,34 +334,6 @@ final class PipelineDialog {
         return new RowsFileCheck(RowsFileState.OK, null);
     }
 
-    /** 잠금 안에서 디스크의 project.json과 rows.json을 다시 읽어 여전히 손상·불일치일 때만 삭제한다(D-072). */
-    static boolean deleteInvalidRowsIfStillNeeded(Path projectFile) throws IOException, InterruptedException {
-        return deleteInvalidRowsIfStillNeeded(projectFile, null);
-    }
-
-    /**
-     * 프로젝트 쓰기 잠금 안에서 승인 시점 지문({@code expectedStamp})을 검증한 뒤,
-     * rows.json이 여전히 손상·불일치일 때만 삭제한다(D-072·D-087).
-     */
-    static boolean deleteInvalidRowsIfStillNeeded(Path projectFile, String expectedStamp)
-            throws IOException, InterruptedException {
-        try (ProjectLock ignored = ProjectLock.acquire(projectFile)) {
-            ProjectStore.Loaded current = ProjectStore.loadWithStamp(projectFile);
-            if (expectedStamp != null && !expectedStamp.equals(current.sha256())) {
-                throw new ProjectStore.ConflictException(
-                        "다른 창이나 작업에서 project.json이 변경되어 처리를 계속할 수 없습니다. 프로젝트를 다시 열어 최신 내용을 확인하세요.");
-            }
-            RowsFileCheck check = inspectRowsFile(projectFile, current.project());
-            if (check.state() == RowsFileState.ACCESS_ERROR) {
-                throw new IOException("rows.json 파일에 접근할 수 없습니다: " + check.detail());
-            }
-            if (check.state() != RowsFileState.CORRUPT && check.state() != RowsFileState.MISMATCH) {
-                return false;
-            }
-            return Files.deleteIfExists(projectFile.toAbsolutePath().resolveSibling(ProjectFiles.ROWS));
-        }
-    }
-
     /** 설정의 용어집 ID를 번역 단계에 넘길 값으로 정규화한다. 빈 문자열("사용 안 함")이면 null. */
     static String resolveGlossaryId(AppSettings settings) {
         String raw = settings == null ? AppSettings.DEFAULT_GLOSSARY : settings.glossary();
@@ -361,10 +356,13 @@ final class PipelineDialog {
             String glossaryId,
             Path glossaryDir,
             Pipeline.Listener listener) throws IOException, InterruptedException {
-        return executePipeline(projectFile, stt, diar, llmOpener, glossaryId, glossaryDir, null, listener);
+        return executePipeline(projectFile, stt, diar, llmOpener, glossaryId, glossaryDir, null, Set.of(), listener);
     }
 
-    /** 승인 시점 지문({@code expectedStamp})을 함께 넘겨 다운로드·대기 중 외부 저장과 충돌하면 중단한다(D-087). */
+    /**
+     * 승인 시점 지문({@code expectedStamp})을 함께 넘겨 다운로드·대기 중 외부 저장과 충돌하면 중단한다(D-087).
+     * {@code redo}는 사용자가 다시 돌리겠다고 확인한 단계다(D-108·D-110).
+     */
     static Project executePipeline(
             Path projectFile,
             Pipeline.Opener<? extends Transcriber> stt,
@@ -373,8 +371,10 @@ final class PipelineDialog {
             String glossaryId,
             Path glossaryDir,
             String expectedStamp,
+            Set<String> redo,
             Pipeline.Listener listener) throws IOException, InterruptedException {
-        return Pipeline.run(projectFile, stt, diar, llmOpener, llmOpener, glossaryId, glossaryDir, expectedStamp, listener);
+        return Pipeline.run(projectFile, stt, diar, llmOpener, llmOpener, glossaryId, glossaryDir, expectedStamp, redo,
+                listener);
     }
 
     static boolean needsLlm(
@@ -483,6 +483,7 @@ final class PipelineDialog {
                     size(EngineStore.downloadSize(missingEngines)), engines.enginesDir()));
         }
         text.append("중간에 취소해도 받은 만큼은 남아 다음에 이어 받습니다.");
+        text.append(store.spaceWarning(missing, engines.spaceNeeded(missingEngines)));
         return confirm(owner, "모델·엔진 다운로드", text.toString());
     }
 

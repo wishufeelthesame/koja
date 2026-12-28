@@ -20,6 +20,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executors;
 import java.util.function.Function;
 import java.util.zip.ZipEntry;
@@ -144,6 +145,70 @@ class EngineStoreTest {
             assertThrows(IOException.class, () -> store.install(List.of(broken), null, null));
             assertFalse(store.isInstalled(broken));
             assertFalse(Files.exists(temp.resolve("broken")));
+            assertFalse(Files.exists(temp.resolve(".staging-broken")));
+        }
+    }
+
+    /** 새 엔진을 놓지 못하면 이전 엔진이 남아야 한다. 여기서는 임시 폴더가 없어서 이름 바꾸기가 실패한다. */
+    @Test
+    void failedSwapKeepsPreviousEngine(@TempDir Path temp) throws Exception {
+        Path target = temp.resolve("tool");
+        Path old = temp.resolve(".old-tool");
+        // 두 번째는 지난번에 되돌리기까지 막혀 백업만 남은 경우다.
+        for (Path previous : List.of(target, old)) {
+            Files.writeString(Files.createDirectories(previous).resolve(EngineStore.MARKER), "previous");
+            assertThrows(IOException.class, () -> EngineStore.swap(temp.resolve(".staging-tool"), target, old));
+            assertEquals("previous", Files.readString(target.resolve(EngineStore.MARKER)));
+            assertFalse(Files.exists(old));
+            Files.delete(target.resolve(EngineStore.MARKER));
+            Files.delete(target);
+        }
+
+        Files.writeString(Files.createDirectories(old).resolve(EngineStore.MARKER), "previous");
+        Path stage = Files.createDirectories(temp.resolve(".staging-tool"));
+        Files.writeString(stage.resolve(EngineStore.MARKER), "new");
+        EngineStore.swap(stage, target, old);
+        assertEquals("new", Files.readString(target.resolve(EngineStore.MARKER)));
+        assertFalse(Files.exists(old));
+    }
+
+    @Test
+    void interruptCancelsUnpacking(@TempDir Path temp) throws Exception {
+        Engine tool = engine("tool", zip(Map.of("Release/tool.exe", "exe")), List.of("Release/tool.exe"), "v1\n");
+        try (ModelStore downloads = new ModelStore(temp, client); EngineStore store = new EngineStore(temp, downloads)) {
+            downloads.ensureDownloaded(tool.archive());
+            downloads.ensureDownloaded(tool.license());
+            Thread.currentThread().interrupt();
+            assertThrows(CancellationException.class, () -> store.unpack(tool, null));
+            assertTrue(Thread.interrupted());
+            assertFalse(store.isInstalled(tool));
+        }
+    }
+
+    // NVIDIA 주소는 버전이 없어 원문이 바뀔 수 있다. 앱에 넣은 전문이 명세와 같고, 설치할 때 그 주소를 부르지 않아야 한다.
+    @Test
+    void cudaLicenseComesFromTheApp(@TempDir Path temp) throws Exception {
+        byte[] zip = zip(Map.of("Release/tool.exe", "exe"));
+        Engine tool = engine("cuda", zip, List.of("Release/tool.exe"), "v1\n");
+        ModelSpec license = EngineStore.CUDA.license();
+        Engine cuda = new Engine("cuda", null, tool.archive(), tool.entries(),
+                new ModelSpec(license.relativePath(), base.resolve("/gone"), -1, license.sha256()),
+                EngineStore.CUDA.licenseName(), "v1\n");
+        try (EngineStore store = new EngineStore(temp, new ModelStore(temp, client))) {
+            store.install(List.of(cuda), null, null);
+            assertEquals(license.sha256(), ModelStore.sha256(temp.resolve("cuda").resolve("LICENSE.txt")));
+        }
+    }
+
+    @Test
+    void spaceNeededCountsRemainingDownloadAndUnpackedFiles(@TempDir Path temp) throws Exception {
+        byte[] zip = zip(Map.of("Release/tool.exe", "exe"));
+        Engine tool = engine("tool", zip, List.of("Release/tool.exe"), "v1\n");
+        try (EngineStore store = new EngineStore(temp, new ModelStore(temp, client))) {
+            assertEquals(3L * zip.length, store.spaceNeeded(List.of(tool)));
+            Files.write(Files.createDirectories(temp.resolve(".downloads")).resolve("tool.zip.part"), new byte[10]);
+            assertEquals(3L * zip.length - 10, store.spaceNeeded(List.of(tool)));
+            assertEquals(0, store.spaceNeeded(List.of()));
         }
     }
 

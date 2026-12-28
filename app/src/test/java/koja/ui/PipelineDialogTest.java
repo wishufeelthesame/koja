@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.DoubleConsumer;
 import koja.core.Glossary;
 import koja.core.Project;
@@ -194,20 +195,28 @@ class PipelineDialogTest {
 
         Files.writeString(rowsFile, "{corrupt", StandardCharsets.UTF_8);
         assertEquals(PipelineDialog.RowsFileState.CORRUPT, PipelineDialog.inspectRowsFile(projectFile, structured).state());
-        assertTrue(PipelineDialog.deleteInvalidRowsIfStillNeeded(projectFile));
-        assertFalse(Files.exists(rowsFile));
 
         // 다른 엔진의 정상 rows.json은 불일치(MISMATCH)로 감지하고 확인 후 교체할 수 있다.
         StageStore.saveRows(new RowsResult(StageStore.CURRENT_VERSION, "llama-server/gemma-4-26b-a4b",
                 Project.VideoType.FREE, Map.of(), List.of(), List.of(), List.of()), rowsFile);
         assertEquals(PipelineDialog.RowsFileState.MISMATCH, PipelineDialog.inspectRowsFile(projectFile, structured).state());
 
-        // 다른 창이 일치하는 정상 rows.json으로 바꾼 뒤에는 잠금 안 재확인에서 삭제하지 않는다.
         StageStore.saveRows(new RowsResult(StageStore.CURRENT_VERSION, "llama-server/gemma-4-e4b",
                 Project.VideoType.FREE, Map.of(), List.of(), List.of(), List.of()), rowsFile);
         assertEquals(PipelineDialog.RowsFileState.OK, PipelineDialog.inspectRowsFile(projectFile, structured).state());
-        assertFalse(PipelineDialog.deleteInvalidRowsIfStillNeeded(projectFile));
-        assertTrue(Files.exists(rowsFile));
+    }
+
+    @Test
+    void stoppedMessagePromisesOnlySavedTranslations() {
+        for (boolean cancelled : new boolean[] { true, false }) {
+            String message = PipelineDialog.stoppedMessage(cancelled, new IOException("디스크 오류"));
+
+            // 중간 저장이 실패한 채 멈추면 번역한 묶음도 남지 않는다.
+            assertFalse(message.contains("이미 번역한 묶음"), message);
+            assertTrue(message.contains("저장된 번역"), message);
+            assertTrue(message.contains("저장하지 못한 번역은"), message);
+            assertEquals(!cancelled, message.startsWith("디스크 오류"));
+        }
     }
 
     @Test
@@ -453,18 +462,23 @@ class PipelineDialogTest {
                 () -> { throw new AssertionError("STT를 열면 안 된다"); },
                 () -> { throw new AssertionError("화자 구분을 열면 안 된다"); },
                 () -> { throw new AssertionError("LLM을 열면 안 된다"); },
-                "valorant", tmp.resolve("용어집"), approved.sha256(), (s, f) -> {}));
+                "valorant", tmp.resolve("용어집"), approved.sha256(), Set.of(), (s, f) -> {}));
         assertEquals("다운로드 중 편집", ProjectStore.load(projectFile).rows().getFirst().ja());
         assertFalse(Files.exists(rowsFile));
 
-        // 시나리오 2: 손상된 rows.json 교체를 승인한 뒤 B가 저장하면 rows.json 삭제도 충돌로 중단된다.
+        // 시나리오 2: 손상된 rows.json 교체를 승인한 뒤 B가 저장하면 아무것도 지우지 않고 충돌로 중단한다.
         Files.writeString(rowsFile, "{corrupt", StandardCharsets.UTF_8);
         Project editedAgainByB = ReviewEdits.setRowJa(editedByB, 0, "손상 복구 대기 중 편집");
         KojaApp.saveReview(editedAgainByB, projectFile, stampAfterB);
 
         assertThrows(ProjectStore.ConflictException.class,
-                () -> PipelineDialog.deleteInvalidRowsIfStillNeeded(projectFile, stampAfterB));
-        assertTrue(Files.exists(rowsFile));
+                () -> PipelineDialog.executePipeline(
+                        projectFile,
+                        () -> { throw new AssertionError("STT를 열면 안 된다"); },
+                        () -> { throw new AssertionError("화자 구분을 열면 안 된다"); },
+                        () -> { throw new AssertionError("LLM을 열면 안 된다"); },
+                        "valorant", tmp.resolve("용어집"), stampAfterB, Set.of(Pipeline.ROWS), (s, f) -> {}));
+        assertEquals("{corrupt", Files.readString(rowsFile, StandardCharsets.UTF_8));
         assertEquals("손상 복구 대기 중 편집", ProjectStore.load(projectFile).rows().getFirst().ja());
     }
 

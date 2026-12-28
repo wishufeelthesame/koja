@@ -22,7 +22,7 @@ import koja.core.Timecode;
 import koja.ui.ReviewEdits.HiddenItem;
 
 /**
- * D-033·D-073 숨긴 구간(project.ignoredSegIds 및 rows.json ignoredUnitIds) 접기/펼치기 패널.
+ * D-033·D-106 숨긴 구간(project.ignoredSegIds 및 어느 행에도 없는 rows.json 절) 접기/펼치기 패널.
  * 기본 상태는 접혀 있으며, 펼쳐서 구간·일부 절을 확인하거나 LINE 행으로 되살릴 수 있다.
  */
 final class HiddenSegmentsPane extends TitledPane {

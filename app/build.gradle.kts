@@ -274,6 +274,7 @@ tasks.register<Exec>("jpackage") {
     }
     val bundleDirs = bundles.mapKeys { layout.buildDirectory.dir(it.key).get().asFile }
     val sherpaDir = sherpaNativeDir.get().asFile
+    val macResourceDir = layout.projectDirectory.dir("jpackage/mac").asFile
 
     doFirst {
         for ((dir, file) in bundleDirs) {
@@ -321,7 +322,8 @@ tasks.register<Exec>("jpackage") {
             // koja\app처럼 중첩하면 per-user 중간 폴더에 RemoveFolder가 없어 WiX light가 204로 실패한다(koja\program으로 CI 실측, ICE64 추정).
             windows -> listOf("--type", "msi", "--win-menu", "--win-shortcut", "--win-dir-chooser", "--win-per-user-install",
                 "--install-dir", "koja-app")
-            os.contains("mac") -> listOf("--type", "dmg")
+            // 최소 macOS를 바꾸는 옵션이 없어 Info.plist 틀을 바꿔 넣는다. 만든 뒤에 고치면 서명이 깨진다(D-104).
+            os.contains("mac") -> listOf("--type", "dmg", "--resource-dir", macResourceDir.path)
             else -> listOf("--type", "app-image")
         }
         args = type + listOf(

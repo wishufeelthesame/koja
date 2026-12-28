@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -12,8 +13,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import koja.core.Project;
 import koja.core.Project.Flag;
@@ -40,11 +39,8 @@ import koja.engine.Pipeline;
 final class ReviewEdits {
     private static final String KOREAN = "ko";
     private static final String JAPANESE = "ja";
-    static final String RESTORED_UNIT_PREFIX = "ru";
-    static final String RESTORED_SEGMENT_PREFIX = "rs";
-    private static final Pattern RESTORED_UNIT_TOKEN = Pattern.compile("(?:^|\\+)ru(\\d+)(?=$|_|\\+)");
 
-    /** 숨긴 구간 패널에 표시할 항목(전체 STT 구간 또는 rows.json의 일부 무시 단위, D-033·D-073). */
+    /** 숨긴 구간 패널에 표시할 항목(전체 STT 구간 또는 어느 행에도 없는 rows.json 절, D-033·D-106). */
     record HiddenItem(
             int segId,
             Integer unitId,
@@ -238,7 +234,7 @@ final class ReviewEdits {
         if (!allowDiscardFields && willLoseFieldsOnKindChange(project, rowIndex, kind)) {
             throw new IllegalStateException("QUESTION_JA로 바꾸면 한국어·화자·시각이 비워집니다. 확인이 필요합니다");
         }
-        List<Unit> matchedUnits = findMatchingUnits(row, rowsResult);
+        List<Unit> matchedUnits = new RowOrigins(rowsResult).of(row).exactUnits();
         // 부모 STT 구간 전체 폴백은 M2(1:1) 행에만 허용한다. 구조화 프로젝트에서 rows.json이나 절 대응을 잃었으면 비워 둔다.
         boolean useParentSegmentFallback = rowsResult == null && !isStructuredProject(project);
         if (kind == RowKind.QUESTION_JA) {
@@ -410,14 +406,13 @@ final class ReviewEdits {
     }
 
     /**
-     * 숨긴 구간(project.ignoredSegIds)과 rows.json의 일부만 무시된 절(ignoredUnitIds)을 시간 순으로 합친다(D-033·D-073).
-     * 모든 절이 무시된 구간은 project.ignoredSegIds로만 관리하므로, 전체 복원 뒤 개별 절이 중복 노출되지 않는다.
+     * 숨긴 구간(project.ignoredSegIds)과, 그 밖의 구간에서 어느 행에도 없는 rows.json 절을 시간 순으로 합친다(D-033·D-106).
+     * LLM이 무시한 절과 구간을 나눠 쓰는 행을 숨겨 빠진 절이 여기 나온다.
      */
     static List<HiddenItem> hiddenItems(Project project, RowsResult rowsResult) {
         Objects.requireNonNull(project, "project");
         List<HiddenItem> result = new ArrayList<>();
         Map<Integer, SttSegment> byId = segmentMap(project);
-        Set<Integer> ignoredSegs = new HashSet<>(project.ignoredSegIds());
         for (Integer id : project.ignoredSegIds()) {
             SttSegment seg = byId.get(id);
             if (seg != null) {
@@ -425,28 +420,13 @@ final class ReviewEdits {
                         seg.speakerId(), seg.lang(), seg.text(), seg.ko(), seg.words()));
             }
         }
-        if (rowsResult != null && !rowsResult.ignoredUnitIds().isEmpty()) {
-            Map<Integer, Unit> unitById = unitMap(rowsResult);
-            // rows.json의 행이 하나라도 쓰는 segId만 "일부 절만 무시된 구간"이다.
-            Set<Integer> partiallyUsedSegs = new HashSet<>();
-            for (UnitRow ur : rowsResult.rows()) {
-                for (Integer uid : ur.unitIds()) {
-                    Unit u = unitById.get(uid);
-                    if (u != null) {
-                        partiallyUsedSegs.add(u.segId());
-                    }
-                }
-            }
-            Set<Integer> restoredUnits = restoredUnitIdsInProject(project);
-            for (Integer unitId : rowsResult.ignoredUnitIds()) {
-                Unit u = unitById.get(unitId);
-                // 글자·숫자가 없는 절은 되살릴 내용이 없어 보이지 않는다(D-088·D-096).
-                if (u != null && u.hasLetterOrDigit() && partiallyUsedSegs.contains(u.segId())
-                        && !ignoredSegs.contains(u.segId())
-                        && !restoredUnits.contains(u.id())) {
-                    result.add(new HiddenItem(u.segId(), u.id(), u.startMs(), u.endMs(),
-                            u.speakerId(), u.lang(), u.text(), u.ko(), u.words()));
-                }
+        RowOrigins origins = new RowOrigins(rowsResult);
+        Set<Integer> inRows = origins.unitIdsIn(project.rows());
+        for (Unit u : origins.units()) {
+            // 글자·숫자가 없는 절은 되살릴 내용이 없어 보이지 않는다(D-088·D-096).
+            if (u.hasLetterOrDigit() && !inRows.contains(u.id()) && !project.ignoredSegIds().contains(u.segId())) {
+                result.add(new HiddenItem(u.segId(), u.id(), u.startMs(), u.endMs(),
+                        u.speakerId(), u.lang(), u.text(), u.ko(), u.words()));
             }
         }
         result.sort(Comparator.comparingLong(HiddenItem::displayStartMs)
@@ -479,87 +459,71 @@ final class ReviewEdits {
             throw new IllegalArgumentException("STT 구간 목록에 없는 구간 ID입니다: " + segId);
         }
         // rows.json의 UnitRow ID(r1..rN)와 충돌해 거짓 불일치가 생기지 않도록 전용 접두사(rs)와 예약 ID 회피를 함께 쓴다.
-        String id = nextRowId(project.rows(), rowsResult, RESTORED_SEGMENT_PREFIX + segId);
+        String id = nextRowId(project.rows(), rowsResult, RowOrigins.RESTORED_SEGMENT_PREFIX + segId);
         Row restored = buildRestoredRow(project, id, segId, seg.lang(), seg.speakerId(),
                 seg.text(), seg.ko(), seg.words(), seg.startMs());
-        List<Row> rows = insertByTime(project.rows(), restored, segId, byId, rowsResult);
+        List<Row> rows = insertByTime(project.rows(), restored, segId, byId, new RowOrigins(rowsResult));
         List<Integer> nextIgnored = project.ignoredSegIds().stream()
                 .filter(existingId -> existingId != segId)
                 .toList();
         return copy(project, project.videoType(), project.speakers(), rows, nextIgnored);
     }
 
-    /** rows.json의 일부 무시 단위(ignoredUnitIds)를 해당 절의 텍스트와 시각으로 LINE 행으로 복구한다(D-073). */
+    /** 어느 행에도 없는 rows.json 절을 그 절의 텍스트와 시각으로 LINE 행으로 되살린다(D-073·D-106). */
     static Project restoreIgnoredUnit(Project project, int unitId, RowsResult rowsResult) {
         Objects.requireNonNull(project, "project");
-        if (rowsResult == null || !rowsResult.ignoredUnitIds().contains(unitId)) {
-            throw new IllegalArgumentException("무시 단위 목록에 없는 단위 ID입니다: " + unitId);
-        }
-        Unit target = unitMap(rowsResult).get(unitId);
+        RowOrigins origins = new RowOrigins(rowsResult);
+        Unit target = origins.unit(unitId);
         if (target == null) {
             throw new IllegalArgumentException("rows.json에 없는 단위 ID입니다: " + unitId);
         }
-        if (restoredUnitIdsInProject(project).contains(unitId)) {
-            throw new IllegalArgumentException("이미 복구된 단위입니다: " + unitId);
+        if (project.ignoredSegIds().contains(target.segId()) || origins.unitIdsIn(project.rows()).contains(unitId)) {
+            throw new IllegalArgumentException("숨긴 단위가 아닙니다: " + unitId);
         }
-        String rowId = RESTORED_UNIT_PREFIX + unitId;
+        String rowId = RowOrigins.RESTORED_UNIT_PREFIX + unitId;
         Row restored = buildRestoredRow(project, rowId, target.segId(), target.lang(), target.speakerId(),
                 target.text(), target.ko(), target.words(), target.startMs());
-        List<Row> rows = insertByTime(project.rows(), restored, target.segId(), segmentMap(project), rowsResult);
+        List<Row> rows = insertByTime(project.rows(), restored, target.segId(), segmentMap(project), origins);
         return copy(project, project.videoType(), project.speakers(), rows, project.ignoredSegIds());
     }
 
+    static final String HIDE_NEEDS_SEGMENT = "STT 구간과 이어지지 않은 행이라, 숨기면 되살릴 수 없습니다";
+    static final String HIDE_SHARES_TEXT =
+            "다른 행이 같은 STT 구간의 같은 말을 함께 쓰고 있어, 이 행만 숨기면 되살릴 수 없습니다. 분리한 행이면 다시 병합한 뒤 숨기세요";
+
     /**
-     * 행을 복구 가능하게 숨길 수 있는지 확인한다(D-033).
-     * 연결된 STT 구간이 없거나 다른 행과 구간 ID를 공유하는 행은 숨기면 복구할 수 없으므로 막는다.
-     * 단, rows.json 무시 단위에서 복구한 단일 행(ru<unitId>)은 같은 복원 단위 토큰을 가진 다른 행이 없을 때만 허용한다.
+     * 행을 숨길 수 없으면 그 이유, 숨길 수 있으면 null(D-033·D-106). 숨긴 내용을 숨긴 구간 목록에서 되살릴 수 있을 때만 허용한다.
+     * 혼자 쓰는 구간은 구간째로 숨긴다. 다른 행과 나눠 쓰는 구간은 이 행의 절이 다른 행에 없어야 절 단위로 숨길 수 있다.
      */
-    static boolean canHideRow(Project project, int rowIndex, RowsResult rowsResult) {
-        if (project == null || rowIndex < 0 || rowIndex >= project.rows().size()) {
-            return false;
-        }
-        Row target = project.rows().get(rowIndex);
-        if (isPureRestoredUnitRow(target, rowsResult)) {
-            Integer unitId = pureRestoredUnitId(target.id());
-            for (int i = 0; i < project.rows().size(); i++) {
-                if (i != rowIndex && restoredUnitIdsInRowId(project.rows().get(i).id()).contains(unitId)) {
-                    return false;
-                }
-            }
-            return true;
-        }
+    static String hideBlockedReason(Project project, int rowIndex, RowsResult rowsResult) {
+        Row target = rowAt(project, rowIndex);
         if (target.segIds().isEmpty()) {
-            return false;
+            return HIDE_NEEDS_SEGMENT;
         }
-        Set<Integer> usedByOthers = new HashSet<>();
-        for (int i = 0; i < project.rows().size(); i++) {
-            if (i != rowIndex) {
-                usedByOthers.addAll(project.rows().get(i).segIds());
-            }
+        List<Row> others = otherRows(project, rowIndex);
+        if (Collections.disjoint(segIdsOf(others), target.segIds())) {
+            return null;
         }
-        for (Integer segId : target.segIds()) {
-            if (usedByOthers.contains(segId)) {
-                return false;
-            }
-        }
-        // 일부 절만 무시된 구간의 행을 숨기면 복원 시 부모 구간 전체가 살아나 무시 절과 중복되므로 숨기기를 막는다(D-033·D-073).
-        // 글자·숫자가 없는 절은 되살아나도 겹치는 말이 없어 막지 않는다(D-096).
-        if (rowsResult != null && !rowsResult.ignoredUnitIds().isEmpty()) {
-            Map<Integer, Unit> unitById = unitMap(rowsResult);
-            Set<Integer> segsWithIgnoredUnits = new HashSet<>();
-            for (Integer ignoredUnitId : rowsResult.ignoredUnitIds()) {
-                Unit u = unitById.get(ignoredUnitId);
-                if (u != null && u.hasLetterOrDigit()) {
-                    segsWithIgnoredUnits.add(u.segId());
-                }
-            }
-            for (Integer segId : target.segIds()) {
-                if (segsWithIgnoredUnits.contains(segId)) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        RowOrigins origins = new RowOrigins(rowsResult);
+        RowOrigins.Origin own = origins.of(target);
+        Set<Integer> inOthers = origins.unitIdsIn(others);
+        return own.known() && own.units().stream().noneMatch(u -> u.hasLetterOrDigit() && inOthers.contains(u.id()))
+                ? null : HIDE_SHARES_TEXT;
+    }
+
+    static boolean canHideRow(Project project, int rowIndex, RowsResult rowsResult) {
+        return project != null && rowIndex >= 0 && rowIndex < project.rows().size()
+                && hideBlockedReason(project, rowIndex, rowsResult) == null;
+    }
+
+    private static List<Row> otherRows(Project project, int rowIndex) {
+        List<Row> others = new ArrayList<>(project.rows());
+        others.remove(rowIndex);
+        return others;
+    }
+
+    private static Set<Integer> segIdsOf(List<Row> rows) {
+        return rows.stream().flatMap(r -> r.segIds().stream()).collect(Collectors.toSet());
     }
 
     static boolean canHideRow(Project project, int rowIndex) {
@@ -572,25 +536,28 @@ final class ReviewEdits {
      */
     static boolean willLoseEditsOnHide(Project project, int rowIndex, RowsResult rowsResult) {
         Row target = rowAt(project, rowIndex);
-        if (isPureRestoredUnitRow(target, rowsResult)) {
-            Integer unitId = pureRestoredUnitId(target.id());
-            Unit unit = unitId == null ? null : unitMap(rowsResult).get(unitId);
-            if (unit == null) {
-                return true;
-            }
-            Row baseline = buildRestoredRow(project, target.id(), unit.segId(), unit.lang(), unit.speakerId(),
-                    unit.text(), unit.ko(), unit.words(), unit.startMs());
-            return !sameEditableContent(target, baseline);
-        }
         if (target.segIds().size() != 1) {
             return true;
         }
-        SttSegment seg = segmentMap(project).get(target.segIds().getFirst());
-        if (seg == null) {
-            return true;
+        Integer segId = target.segIds().getFirst();
+        Row baseline;
+        if (segIdsOf(otherRows(project, rowIndex)).contains(segId)) {
+            List<Unit> units = new RowOrigins(rowsResult).of(target).units().stream().filter(Unit::hasLetterOrDigit).toList();
+            // 절이 여럿이면 절마다 한 행으로 되살아나 묶음이 풀린다.
+            if (units.size() != 1) {
+                return true;
+            }
+            Unit unit = units.getFirst();
+            baseline = buildRestoredRow(project, target.id(), unit.segId(), unit.lang(), unit.speakerId(),
+                    unit.text(), unit.ko(), unit.words(), unit.startMs());
+        } else {
+            SttSegment seg = segmentMap(project).get(segId);
+            if (seg == null) {
+                return true;
+            }
+            baseline = buildRestoredRow(project, target.id(), seg.id(), seg.lang(), seg.speakerId(),
+                    seg.text(), seg.ko(), seg.words(), seg.startMs());
         }
-        Row baseline = buildRestoredRow(project, target.id(), seg.id(), seg.lang(), seg.speakerId(),
-                seg.text(), seg.ko(), seg.words(), seg.startMs());
         return !sameEditableContent(target, baseline);
     }
 
@@ -604,75 +571,23 @@ final class ReviewEdits {
 
     /**
      * 검수 행을 숨긴다.
-     * 복구 불가한 공유 구간·빈 구간 행은 거부하며, 편집·번역 내용이 있는 행은 allowDiscardEdits=true 확인 없이는 숨기지 않는다.
+     * 되살릴 수 없는 행은 거부하며(hideBlockedReason), 편집·번역 내용이 있는 행은 allowDiscardEdits=true 확인 없이는 숨기지 않는다.
      */
     static Project hideRow(Project project, int rowIndex, RowsResult rowsResult, boolean allowDiscardEdits) {
         Row removed = rowAt(project, rowIndex);
-        if (!canHideRow(project, rowIndex, rowsResult)) {
-            throw new IllegalArgumentException("다른 행과 STT 구간을 공유하거나 연결된 구간이 없어 숨길 수 없습니다");
+        String blocked = hideBlockedReason(project, rowIndex, rowsResult);
+        if (blocked != null) {
+            throw new IllegalArgumentException(blocked);
         }
         if (!allowDiscardEdits && willLoseEditsOnHide(project, rowIndex, rowsResult)) {
             throw new IllegalStateException("교정·번역·화자·종류 변경이 있는 행은 확인 없이 숨길 수 없습니다");
         }
-        List<Row> remaining = new ArrayList<>(project.rows().size() - 1);
-        for (int i = 0; i < project.rows().size(); i++) {
-            if (i != rowIndex) {
-                remaining.add(project.rows().get(i));
-            }
-        }
-        if (isPureRestoredUnitRow(removed, rowsResult)) {
-            return copy(project, project.videoType(), project.speakers(), List.copyOf(remaining),
-                    project.ignoredSegIds());
-        }
+        List<Row> remaining = otherRows(project, rowIndex);
+        // 다른 행이 아직 쓰는 구간은 넣지 않는다. 빠진 절은 hiddenItems가 rows.json에서 찾는다.
+        Set<Integer> stillUsed = segIdsOf(remaining);
         Set<Integer> nextIgnored = new TreeSet<>(project.ignoredSegIds());
-        nextIgnored.addAll(removed.segIds());
+        removed.segIds().stream().filter(id -> !stillUsed.contains(id)).forEach(nextIgnored::add);
         return copy(project, project.videoType(), project.speakers(), List.copyOf(remaining), List.copyOf(nextIgnored));
-    }
-
-    /** 행 ID 문자열에 포함된 모든 복원 단위 ID(ru<N>)를 추출한다. 병합·분리 후에도 추적을 유지한다. */
-    static Set<Integer> restoredUnitIdsInRowId(String rowId) {
-        if (rowId == null || rowId.isEmpty()) {
-            return Set.of();
-        }
-        Set<Integer> ids = new TreeSet<>();
-        Matcher m = RESTORED_UNIT_TOKEN.matcher(rowId);
-        while (m.find()) {
-            try {
-                ids.add(Integer.parseInt(m.group(1)));
-            } catch (NumberFormatException ignored) {
-                // 정수 범위를 넘는 토큰은 무시한다.
-            }
-        }
-        return ids;
-    }
-
-    static Set<Integer> restoredUnitIdsInProject(Project project) {
-        Set<Integer> ids = new HashSet<>();
-        for (Row r : project.rows()) {
-            ids.addAll(restoredUnitIdsInRowId(r.id()));
-        }
-        return ids;
-    }
-
-    /**
-     * 두 행을 병합할 때 뒤 행의 복원 단위 ID(+ru<N>)를 병합 행 ID에 보존한다.
-     * 병합된 행은 항상 파생 ID(+m 또는 +ru<N>)를 가져 원래 rows.json의 단일 UnitRow·단독 복구 행과 구분된다.
-     */
-    static String mergeRowIds(String firstId, String secondId) {
-        Set<Integer> firstUnits = restoredUnitIdsInRowId(firstId);
-        Set<Integer> secondUnits = restoredUnitIdsInRowId(secondId);
-        StringBuilder sb = new StringBuilder(firstId);
-        boolean appended = false;
-        for (Integer unitId : secondUnits) {
-            if (!firstUnits.contains(unitId)) {
-                sb.append('+').append(RESTORED_UNIT_PREFIX).append(unitId);
-                appended = true;
-            }
-        }
-        if (!appended && !firstId.contains("+")) {
-            sb.append("+m");
-        }
-        return sb.toString();
     }
 
     /** STT 구간에서 한국어 행 시작 시각(첫 단어 시각, 없으면 구간 시작, D-040)을 구한다. */
@@ -829,43 +744,6 @@ final class ReviewEdits {
         return stage != null && !"segment-1to1".equals(stage.engine());
     }
 
-    /**
-     * 본문 교정과 무관하게 행 ID·segIds로 rows.json의 원래 절(Unit)을 찾는다.
-     * 분리(_1/_2)나 병합(+m/+ruN)된 행은 원래 UnitRow ID와 달라지므로 자동으로 매칭에서 제외된다.
-     */
-    static List<Unit> findMatchingUnits(Row row, RowsResult rowsResult) {
-        if (rowsResult == null) {
-            return List.of();
-        }
-        Map<Integer, Unit> byId = unitMap(rowsResult);
-        if (isPureRestoredUnitRow(row, rowsResult)) {
-            Integer unitId = pureRestoredUnitId(row.id());
-            Unit u = unitId == null ? null : byId.get(unitId);
-            if (u != null && List.of(u.segId()).equals(row.segIds())) {
-                return List.of(u);
-            }
-            return List.of();
-        }
-        for (UnitRow ur : rowsResult.rows()) {
-            if (Objects.equals(ur.id(), row.id())) {
-                List<Unit> units = new ArrayList<>(ur.unitIds().size());
-                Set<Integer> segs = new TreeSet<>();
-                for (Integer uid : ur.unitIds()) {
-                    Unit u = byId.get(uid);
-                    if (u != null) {
-                        units.add(u);
-                        segs.add(u.segId());
-                    }
-                }
-                if (List.copyOf(segs).equals(row.segIds())) {
-                    return List.copyOf(units);
-                }
-                return List.of();
-            }
-        }
-        return List.of();
-    }
-
     private static Map<Integer, Unit> unitMap(RowsResult rowsResult) {
         Map<Integer, Unit> map = new HashMap<>(rowsResult.units().size() * 2);
         for (Unit u : rowsResult.units()) {
@@ -960,13 +838,13 @@ final class ReviewEdits {
     }
 
     private static List<Row> insertByTime(
-            List<Row> existing, Row restored, int segId, Map<Integer, SttSegment> byId, RowsResult rowsResult) {
+            List<Row> existing, Row restored, int segId, Map<Integer, SttSegment> byId, RowOrigins origins) {
         List<Row> rows = new ArrayList<>(existing);
         long startMs = restored.startMs();
         int insertAt = rows.size();
         for (int i = 0; i < rows.size(); i++) {
             Row cur = rows.get(i);
-            Long curMs = effectiveStartMs(cur, byId, rowsResult);
+            Long curMs = effectiveStartMs(cur, byId, origins);
             if (curMs == null) {
                 continue;
             }
@@ -983,61 +861,14 @@ final class ReviewEdits {
         return List.copyOf(rows);
     }
 
-    private static Integer pureRestoredUnitId(String rowId) {
-        if (rowId == null || !rowId.startsWith(RESTORED_UNIT_PREFIX)) {
-            return null;
-        }
-        String suffix = rowId.substring(RESTORED_UNIT_PREFIX.length());
-        if (suffix.isEmpty()) {
-            return null;
-        }
-        for (int i = 0; i < suffix.length(); i++) {
-            if (!Character.isDigit(suffix.charAt(i))) {
-                return null;
-            }
-        }
-        try {
-            return Integer.parseInt(suffix);
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
-    private static boolean isPureRestoredUnitRow(Row row, RowsResult rowsResult) {
-        if (rowsResult == null) {
-            return false;
-        }
-        Integer unitId = pureRestoredUnitId(row.id());
-        if (unitId == null || !rowsResult.ignoredUnitIds().contains(unitId)) {
-            return false;
-        }
-        Unit unit = unitMap(rowsResult).get(unitId);
-        return unit != null && List.of(unit.segId()).equals(row.segIds());
-    }
-
-    private static Long effectiveStartMs(Row row, Map<Integer, SttSegment> byId, RowsResult rowsResult) {
+    private static Long effectiveStartMs(Row row, Map<Integer, SttSegment> byId, RowOrigins origins) {
         if (row.startMs() != null) {
             return row.startMs();
         }
-        if (rowsResult != null) {
-            Map<Integer, Unit> units = unitMap(rowsResult);
-            Integer restoredUnitId = pureRestoredUnitId(row.id());
-            if (restoredUnitId != null) {
-                Unit restored = units.get(restoredUnitId);
-                if (restored != null) {
-                    List<Word> words = restored.words();
-                    return words == null || words.isEmpty() ? restored.startMs() : words.getFirst().startMs();
-                }
-            }
-            for (UnitRow ur : rowsResult.rows()) {
-                if (Objects.equals(ur.id(), row.id()) && !ur.unitIds().isEmpty()) {
-                    Unit first = units.get(ur.unitIds().getFirst());
-                    if (first != null) {
-                        List<Word> words = first.words();
-                        return words == null || words.isEmpty() ? first.startMs() : words.getFirst().startMs();
-                    }
-                }
-            }
+        List<Unit> units = origins.of(row).units();
+        if (!units.isEmpty()) {
+            Unit first = units.getFirst();
+            return first.words().isEmpty() ? first.startMs() : first.words().getFirst().startMs();
         }
         for (Integer segId : row.segIds()) {
             SttSegment seg = byId.get(segId);

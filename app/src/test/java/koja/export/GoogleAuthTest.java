@@ -16,9 +16,11 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -34,9 +36,16 @@ import org.junit.jupiter.api.Test;
 class GoogleAuthTest {
     static final class MemoryStore implements SecretStore {
         final Map<String, String> map = new HashMap<>();
+        /** 있는데 읽지 못하는 값(윈도우에서 풀 수 없게 된 DPAPI 파일 등). */
+        final Set<String> unreadable = new HashSet<>();
+        /** 지우지 못하는 값(다른 프로그램이 잡고 있는 파일 등). */
+        final Set<String> undeletable = new HashSet<>();
 
         @Override
-        public Optional<String> get(String name) {
+        public Optional<String> get(String name) throws IOException {
+            if (unreadable.contains(name)) {
+                throw new IOException("읽을 수 없음");
+            }
             return Optional.ofNullable(map.get(name));
         }
 
@@ -46,8 +55,12 @@ class GoogleAuthTest {
         }
 
         @Override
-        public void delete(String name) {
+        public void delete(String name) throws IOException {
+            if (undeletable.contains(name)) {
+                throw new IOException("지울 수 없음");
+            }
             map.remove(name);
+            unreadable.remove(name);
         }
     }
 
@@ -204,6 +217,43 @@ class GoogleAuthTest {
         // 저장한 클라이언트와 그 로그인만 지운다. 다른 ID를 입력해도 옛 토큰이 남지 않는다.
         assertEquals(Map.of(GoogleAuth.refreshKey("other"), "rt-other"), store.map);
         GoogleAuth.Client.forgetSaved(store);
+    }
+
+    @Test
+    void unreadableStoreCanBeReset() throws Exception {
+        String refresh = GoogleAuth.refreshKey("cid");
+        // 토큰만 깨졌으면 로그아웃으로 풀린다.
+        store.put(refresh, "broken");
+        store.unreadable.add(refresh);
+        assertThrows(IOException.class, auth::signedIn);
+        auth.signOut();
+        assertFalse(auth.signedIn());
+
+        for (String broken : List.of(GoogleAuth.CLIENT_ID_KEY, GoogleAuth.CLIENT_SECRET_KEY)) {
+            store.map.putAll(Map.of(GoogleAuth.CLIENT_ID_KEY, "cid", GoogleAuth.CLIENT_SECRET_KEY, "csecret", refresh, "rt"));
+            store.unreadable.add(broken);
+            assertThrows(IOException.class, () -> GoogleAuth.Client.saved(store));
+            GoogleAuth.Client.forgetUnreadable(store);
+            assertEquals(Optional.empty(), GoogleAuth.Client.saved(store));
+            // ID를 읽었으면 그 로그인도 지운다. 못 읽었으면 어느 토큰인지 몰라 남는다.
+            assertEquals(broken.equals(GoogleAuth.CLIENT_ID_KEY), store.map.containsKey(refresh));
+        }
+    }
+
+    /** 읽기가 잠깐 실패했다가 돌아온 뒤 토큰만 잠겨 있으면, 토큰을 찾을 ID를 남기고 실패를 알려야 한다. */
+    @Test
+    void resetKeepsClientWhenTokenCannotBeDeleted() throws Exception {
+        String refresh = GoogleAuth.refreshKey("cid");
+        Map<String, String> saved =
+                Map.of(GoogleAuth.CLIENT_ID_KEY, "cid", GoogleAuth.CLIENT_SECRET_KEY, "csecret", refresh, "rt");
+        store.map.putAll(saved);
+        store.undeletable.add(refresh);
+        assertThrows(IOException.class, () -> GoogleAuth.Client.forgetUnreadable(store));
+        assertEquals(saved, store.map);
+
+        store.undeletable.clear();
+        GoogleAuth.Client.forgetUnreadable(store);
+        assertEquals(Map.of(), store.map);
     }
 
     @Test

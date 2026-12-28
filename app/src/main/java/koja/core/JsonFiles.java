@@ -6,8 +6,8 @@ import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import koja.runtime.FileMoves;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
@@ -78,8 +78,7 @@ final class JsonFiles {
                 // 바꿔치기 전에 디스크에 내려야 정전 때 빈 파일로 바뀌지 않는다.
                 ch.force(true);
             }
-            // 원자적 이동이 안 되는 파일시스템이면 AtomicMoveNotSupportedException으로 실패시킨다. 비원자적 덮어쓰기는 기존 파일을 잃을 수 있다.
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            FileMoves.replace(tmp, file);
             return json;
         } finally {
             Files.deleteIfExists(tmp);

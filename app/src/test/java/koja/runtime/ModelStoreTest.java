@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -441,6 +442,28 @@ class ModelStoreTest {
         Path completed = store.ensureDownloaded(spec);
         assertArrayEquals(payload, Files.readAllBytes(completed));
         assertFalse(Files.exists(part));
+    }
+
+    @Test
+    void warnsWhenDiskSpaceIsShort(@TempDir Path temp) throws Exception {
+        assertEquals("", ModelStore.spaceWarning(5_000_000_000L, OptionalLong.of(5_000_000_000L)));
+        assertEquals("", ModelStore.spaceWarning(5_000_000_000L, OptionalLong.empty()));
+        String warning = ModelStore.spaceWarning(6_600_000_000L, OptionalLong.of(3_200_000_000L));
+        assertTrue(warning.contains("3.2 GB") && warning.contains("6.6 GB"), warning);
+
+        // 아직 만들지 않은 폴더여도 있는 상위 폴더의 디스크를 본다. 받다 만 만큼은 뺀다.
+        ModelStore store = new ModelStore(temp.resolve("데이터 폴더").resolve("models"), client);
+        ModelStore.ModelSpec huge = new ModelStore.ModelSpec("huge.bin", baseUri.resolve("/x"), Long.MAX_VALUE / 2, "0".repeat(64));
+        ModelStore.ModelSpec small = new ModelStore.ModelSpec("small.bin", baseUri.resolve("/x"), 100, "0".repeat(64));
+        assertFalse(store.spaceWarning(List.of(small, huge), 0).isEmpty());
+        assertEquals("", store.spaceWarning(List.of(small), 0));
+        assertEquals("", store.spaceWarning(List.of(), 0));
+        assertEquals(100, store.remaining(small));
+        Files.createDirectories(store.modelsDir());
+        Files.write(store.partPathOf(small), new byte[30]);
+        assertEquals(70, store.remaining(small));
+        Files.write(store.pathOf(small), new byte[100]);
+        assertEquals(0, store.remaining(small));
     }
 
     @Test

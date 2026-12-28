@@ -145,6 +145,86 @@ class TranslationValidatorTest {
     }
 
     @Test
+    void adjacentGlossarySpellingsAreAcceptedInAnyOrder() {
+        String ko = "마법 탄막과 마법탄";
+        String ja = "「마법탄막」と「마법탄」です";
+        assertNull(withTerms(ko, ja, "마법", "탄막", "마법탄").error());
+        assertNull(withTerms(ko, ja, "마법탄", "탄막", "마법").error());
+        assertNotNull(withTerms(ko, "「마법탄막이」です", "마법", "탄막", "마법탄").error());
+    }
+
+    @Test
+    void rejectsBracketedNoteInsteadOfTranslation() {
+        assertTrue(one("오늘 경기 좋았어요", "（※前の行と同じ内容です）").error().contains("해설"));
+        assertNotNull(one("오늘 경기 좋았어요", "今日の試合は良かったです。(※ 冗談です)").error());
+        assertNotNull(one("오늘 경기 좋았어요", "［訳注：冗談です］").error());
+        assertNotNull(one("오늘 경기 좋았어요", "（原文が途中で切れています）").error());
+        // 괄호·※가 원문에도 있으면 옮긴 것일 수 있다.
+        assertNull(one("오늘 경기(※ 연습 경기) 좋았어요", "今日の試合（※練習試合）は良かったです").error());
+        assertNull(one("힘들었어요", "大変でした（笑）").error());
+        assertNull(one("조심하세요", "（注意してください）").error());
+    }
+
+    @Test
+    void trailingOneSyllableHesitationMayBecomeEllipsis() {
+        assertNull(one("그…", "…").error());
+        assertNull(one("저...", "……").error());
+        assertNull(one("어, 그…", "…").error());
+        // 말줄임표로 흐리지 않았거나, 한 글자 낱말이 아니거나, 뜻 있는 말이 섞였다.
+        assertNotNull(one("저.", "…").error());
+        assertNotNull(one("저그…", "…").error());
+        assertNotNull(one("그저…", "…").error());
+        assertNotNull(one("그… 이겼어요", "…").error());
+    }
+
+    static boolean shifted(List<String> ko, String... ja) {
+        return TranslationValidator.shifted(ko, java.util.Arrays.asList(ja), new Glossary(Glossary.CURRENT_VERSION, "t", "T",
+                List.of(new Glossary.Term("스파이크", "スパイク", null))));
+    }
+
+    @Test
+    void lengthOffOnlyForExtremeMismatch() {
+        assertTrue(TranslationValidator.lengthOff("네", "その時は私たちが準備した作戦がうまくいきました"));
+        assertTrue(TranslationValidator.lengthOff("그때는 저희가 준비한 작전이 잘 통해서 이길 수 있었던 것 같아요", "はい"));
+        assertFalse(TranslationValidator.lengthOff("고마워", "ありがとうございます"));
+        assertFalse(TranslationValidator.lengthOff("제발", "どうかお願いいたします"));
+        // 되풀이한 글자는 번역에서 줄어드는 것이 정상이다.
+        assertFalse(TranslationValidator.lengthOff("ㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋㅋ", "（笑）"));
+        assertFalse(TranslationValidator.lengthOff("어, 어, 어, 어, 어, 어, 어, 어, 어, 어…", "…"));
+    }
+
+    @Test
+    void detectsTranslationsShiftedToNeighbourRows() {
+        List<String> ko = List.of("오늘 경기는 저희가 준비한 대로 잘 풀렸어요", "네", "다음 경기도 열심히 준비하겠습니다", "감사합니다");
+        assertFalse(shifted(ko, "今日の試合は私たちが準備した通りにうまくいきました", "はい", "次の試合も頑張って準備します", "ありがとうございます"));
+        // 한 행씩 앞으로 밀림: 짧은 원문에 긴 번역이 온다.
+        assertTrue(shifted(ko, "今日の試合は私たちが準備した通りにうまくいきました", "次の試合も一生懸命に準備しますので", "ありがとうございます", "はい"));
+
+        // 옆 행과 원문 길이가 같아 비교할 수 없어도 길이가 크게 어긋난 행 하나로 의심한다.
+        assertTrue(shifted(List.of("네", "네"), "その時は私たちが準備した作戦がうまくいきました", "はい"));
+
+        // 길이가 비슷하면 용어·숫자·영문이 옆 행으로 갔는지로 안다. 전각 숫자와 대소문자는 같은 표기로 본다.
+        List<String> marks = List.of("스파이크를 설치했어요", "2대1로 이겼습니다", "GG 치고 나왔습니다");
+        assertFalse(shifted(marks, "スパイクを設置しました", "２対１で勝ちました", "ggを打って出てきました"));
+        assertTrue(shifted(marks, "2対1で勝ちました", "GGを打って出ました", "ありがとうございました"));
+        assertTrue(shifted(marks, "その時は設置しました", "スパイクを設置しました", "2対1で勝ちました"));
+        // 10에 든 1은 1이 아니고, 번역이 용어를 빠뜨리기만 한 것은 밀림이 아니다.
+        assertFalse(shifted(List.of("1세트는요", "10점이나요"), "第一セットは", "10点もですか"));
+        assertFalse(shifted(marks, "それを設置しました", "２対１で勝ちました", "ggを打って出てきました"));
+    }
+
+    @Test
+    void detectsRunOfRowsWhoseLengthsFitTheNextRow() {
+        // 한 행만 보면 극단이 아니지만 이어서 보면 모두 다음 행 길이에 맞는다.
+        List<String> ko = List.of("가나다라마바사아자차", "가나다", "가나다라마바사아자차카타", "가나다라", "가나다라마바사아자차카");
+        assertFalse(shifted(ko, "あいうえおかきくけこさしす", "あいうえ", "あいうえおかきくけこさしすせそた", "あいうえお",
+                "あいうえおかきくけこさしすせ"));
+        assertTrue(shifted(ko, "あいうえ", "あいうえおかきくけこさしすせそた", "あいうえお", "あいうえおかきくけこさしすせ", "あい"));
+        // 불량이라 뺀 행이 끼면 그 앞뒤를 이어 보지 않는다.
+        assertFalse(shifted(ko, "あいうえ", null, "あいうえおかき", null, "あいうえおかきくけ"));
+    }
+
+    @Test
     void blankJaRejectsOnlyThatRow() {
         TranslationValidator.Parsed p = TranslationValidator.parse(items("r1", "一", "r3", " "), IDS, KO, Glossary.EMPTY);
         assertEquals("一", p.ja().get(0));
@@ -179,6 +259,11 @@ class TranslationValidatorTest {
         Row r2 = rows.get(1);
         assertEquals(new Row(r2.id(), r2.kind(), r2.startMs(), r2.speakerId(), r2.ko(), "回答", r2.segIds(), r2.flags()),
                 out.get(1));
+        // 확실하지 않은 번역은 TEXT_UNSURE만 더하고 있던 플래그는 남긴다.
+        Row s = new Row("r2", RowKind.LINE, 1_000L, "S1", "답변", null, List.of(7), List.of(Flag.SPEAKER_UNSURE));
+        assertEquals(List.of(new Row("r2", RowKind.LINE, 1_000L, "S1", "답변", "回答", List.of(7),
+                List.of(Flag.SPEAKER_UNSURE, Flag.TEXT_UNSURE))),
+                TranslationValidator.apply(List.of(s), Map.of("r2", "回答"), java.util.Set.of("r2")));
         assertThrows(IllegalArgumentException.class, () -> TranslationValidator.apply(rows, Map.of("r1", "上書き")));
         assertThrows(IllegalArgumentException.class, () -> TranslationValidator.apply(rows, Map.of("r9", "九")));
     }

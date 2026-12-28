@@ -24,9 +24,10 @@ WIN_FILES=(whisper-server.exe whisper.dll ggml.dll ggml-base.dll ggml-cuda.dll
   ggml-cpu-x64.dll ggml-cpu-sse42.dll ggml-cpu-sandybridge.dll ggml-cpu-haswell.dll ggml-cpu-skylakex.dll
   ggml-cpu-cannonlake.dll ggml-cpu-cascadelake.dll ggml-cpu-icelake.dll ggml-cpu-alderlake.dll)
 CUDA_FILES=(cudart64_12.dll cublas64_12.dll cublasLt64_12.dll)
-# NVIDIA 재배포 목록(redistrib_12.4.x.json)의 cuda_cudart·libcublas license_path가 가리키는 같은 EULA 전문. 버전 없는 주소라 바뀌면 해시가 달라져 멈춘다.
+# NVIDIA 재배포 목록(redistrib_12.4.x.json)의 cuda_cudart·libcublas license_path가 가리키는 같은 EULA 전문. 버전 없는 주소라 원문이 바뀔 수 있어, 앱에 넣어 둔 같은 전문을 쓴다(D-104).
 CUDA_LICENSE_URL=https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/LICENSE.txt
 CUDA_LICENSE_SHA256=e2c71babfd18a8e69542dd7e9ca018f9caa438094001a58e6bc4d8c999bf0d07
+CUDA_LICENSE_FILE="$(dirname "$0")/../app/src/main/resources/licenses/cuda-LICENSE.txt"
 
 # ffmpeg 번들과 같은 최소 macOS(D-042).
 MACOS_MIN=13.0
@@ -121,7 +122,8 @@ else
     (cd "$stage" && "$(cygpath -S)/tar.exe" -xf ../whisper.zip --strip-components 1 "${WIN_FILES[@]/#/Release/}")
     mkdir -p "$cuda_stage"
     (cd "$cuda_stage" && "$(cygpath -S)/tar.exe" -xf ../whisper.zip --strip-components 1 "${CUDA_FILES[@]/#/Release/}")
-    download "$CUDA_LICENSE_URL" "$CUDA_LICENSE_SHA256" "$cuda_stage/LICENSE.txt"
+    [ "$(sha256 "$CUDA_LICENSE_FILE")" = "$CUDA_LICENSE_SHA256" ] || { echo "SHA-256 불일치: $CUDA_LICENSE_FILE" >&2; exit 1; }
+    cp "$CUDA_LICENSE_FILE" "$cuda_stage/LICENSE.txt"
     printf '%s\n' "$cuda_notice" > "$cuda_stage/NOTICE.txt"
   fi
   printf '%s\n' "$notice" > "$stage/NOTICE.txt"

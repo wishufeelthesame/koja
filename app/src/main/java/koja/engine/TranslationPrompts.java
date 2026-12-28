@@ -10,6 +10,7 @@ import koja.core.Glossary;
 import koja.core.Project.Row;
 import koja.core.Project.RowKind;
 import koja.core.Project.Speaker;
+import koja.core.TranslationValidator;
 import koja.engine.LlmClient.Message;
 import koja.engine.LlmClient.Role;
 import tools.jackson.databind.json.JsonMapper;
@@ -61,7 +62,7 @@ final class TranslationPrompts {
                     user.append('[').append(r.id()).append("] (質問) ").append(nz(r.ja())).append('\n');
                 } else {
                     user.append('[').append(r.id()).append("] ").append(label(r, names)).append(nz(r.ko()))
-                            .append("\n→ ").append(r.ja() == null ? "(未翻訳)" : r.ja()).append('\n');
+                            .append("\n→ ").append(TranslationValidator.blank(r.ja()) ? "(未翻訳)" : r.ja()).append('\n');
                 }
             }
             user.append('\n');
