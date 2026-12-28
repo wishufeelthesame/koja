@@ -209,7 +209,8 @@ class ModelStoreTest {
         ModelStore.ModelSpec spec = new ModelStore.ModelSpec(
                 "flaky.bin", baseUri.resolve("/flaky.bin"), payload.length, expectedSha);
 
-        assertThrows(IOException.class, () -> store.ensureDownloaded(spec));
+        IOException dropped = assertThrows(IOException.class, () -> store.ensureDownloaded(spec));
+        assertTrue(dropped.getMessage().contains("인터넷 연결"), dropped.toString());
         Path part = store.partPathOf(spec);
         assertTrue(Files.isRegularFile(part));
         long saved = Files.size(part);
@@ -403,6 +404,21 @@ class ModelStoreTest {
     }
 
     @Test
+    void tellsToCheckInternetWhenServerIsUnreachable(@TempDir Path temp) throws Exception {
+        ModelStore store = new ModelStore(temp.resolve("models"), client);
+        int closedPort = LocalServer.allocateFreePort();
+        for (String host : List.of("no-such-host.invalid", "127.0.0.1")) {
+            ModelStore.ModelSpec spec = new ModelStore.ModelSpec(
+                    "m.bin", URI.create("http://" + host + ":" + closedPort + "/m.bin"), 10, "0".repeat(64));
+
+            IOException e = assertThrows(IOException.class, () -> store.ensureDownloaded(spec));
+
+            assertTrue(e.getMessage() != null && e.getMessage().contains(host) && e.getMessage().contains("인터넷 연결"),
+                    e.toString());
+        }
+    }
+
+    @Test
     void stalledBodyReadTimesOutAndPreservesPartForResume(@TempDir Path temp) throws Exception {
         byte[] payload = sampleBytes(120_000);
         String expectedSha = sha256(payload);
@@ -432,6 +448,7 @@ class ModelStoreTest {
         // 서버가 5초 뒤 연결을 닫아도 IOException이 나므로, 래치 해제 전에 워치독이 끊었는지 메시지로 확인한다.
         IOException stall = assertThrows(IOException.class, () -> store.ensureDownloaded(spec));
         assertTrue(stall.getMessage().contains("본문 수신 시간 초과"), stall.toString());
+        assertTrue(stall.getMessage().contains("인터넷 연결"), stall.toString());
         releaseStall.countDown();
 
         Path part = store.partPathOf(spec);

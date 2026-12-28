@@ -243,7 +243,7 @@ public final class LlamaServerClient implements LlmClient {
         try {
             started = LocalServer.start(serverConfig);
         } catch (IOException e) {
-            if (LlamaChatProtocol.isOutOfMemoryText(e.getMessage())) {
+            if (LocalServer.logsOf(e).stream().anyMatch(LlamaChatProtocol::isOutOfMemoryText)) {
                 throw new OutOfMemoryException("llama-server 시작 중 메모리 부족(OOM): " + e.getMessage(), e);
             }
             throw e;
@@ -479,11 +479,11 @@ public final class LlamaServerClient implements LlmClient {
     }
 
     private IOException serverDiedException(Throwable cause) {
-        String tail = formatRecentLogs();
+        IOException died = server.failure("llama-server 프로세스가 종료되었습니다.", cause);
         if (hasOutOfMemoryInServerLogs()) {
-            return new OutOfMemoryException("llama-server가 메모리 부족(OOM)으로 종료되었습니다." + tail, cause);
+            return new OutOfMemoryException("llama-server가 메모리 부족(OOM)으로 종료되었습니다.", died);
         }
-        return new IOException("llama-server 프로세스가 종료되었습니다." + tail, cause);
+        return died;
     }
 
     private boolean hasOutOfMemoryInServerLogs() {
@@ -496,18 +496,6 @@ public final class LlamaServerClient implements LlmClient {
             }
         }
         return false;
-    }
-
-    private String formatRecentLogs() {
-        if (server == null) {
-            return "";
-        }
-        List<String> logs = server.recentLogs();
-        if (logs.isEmpty()) {
-            return "";
-        }
-        int start = Math.max(0, logs.size() - 10);
-        return "\n최근 로그:\n" + String.join("\n", logs.subList(start, logs.size()));
     }
 
     @Override

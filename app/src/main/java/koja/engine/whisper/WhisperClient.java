@@ -56,7 +56,7 @@ final class WhisperClient implements WhisperTranscriber.Inference {
             future.cancel(true);
             throw new IOException("whisper-server 응답 시간 초과(" + TIMEOUT.toMinutes() + "분)", e);
         } catch (ExecutionException e) {
-            throw e.getCause() instanceof IOException io ? io : new IOException("whisper-server 요청 실패", e.getCause());
+            throw new IOException("whisper-server 요청 실패: " + e.getCause(), e.getCause());
         }
         if (res.statusCode() != 200) {
             String text = res.body();

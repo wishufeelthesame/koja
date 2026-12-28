@@ -45,6 +45,7 @@ public final class ModelStore implements AutoCloseable {
     private static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(60);
     private static final long NOT_READING = Long.MIN_VALUE;
+    private static final String CHECK_INTERNET = "인터넷 연결을 확인하세요.";
     private static final long LOCK_POLL_MILLIS = 50L;
     private static final Pattern SHA256_PATTERN = Pattern.compile("^[0-9a-fA-F]{64}$");
     private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$");
@@ -545,9 +546,17 @@ public final class ModelStore implements AutoCloseable {
                 while (true) {
                     checkCancelled(cancelToken);
                     readStartNanos.set(System.nanoTime());
-                    int n = body.read(buffer);
+                    int n;
+                    try {
+                        n = body.read(buffer);
+                    } catch (IOException e) {
+                        // 디스크 쓰기 오류까지 인터넷 탓으로 알리지 않게 읽기만 감싼다.
+                        throw new IOException("다운로드 중 연결이 끊겼습니다: " + spec.relativePath() + "\n" + CHECK_INTERNET
+                                + "\n(" + e + ")", e);
+                    }
                     if (readStartNanos.getAndSet(NOT_READING) == NOT_READING) {
-                        throw new IOException("모델 다운로드 본문 수신 시간 초과(" + readTimeout + "): " + spec.relativePath());
+                        throw new IOException("모델 다운로드 본문 수신 시간 초과(" + readTimeout + "): " + spec.relativePath()
+                                + "\n" + CHECK_INTERNET);
                     }
                     if (n < 0) {
                         break;
@@ -572,7 +581,8 @@ public final class ModelStore implements AutoCloseable {
                 throw new CancellationException("모델 다운로드가 취소되었습니다");
             }
             if (stalled.get()) {
-                throw new IOException("모델 다운로드 본문 수신 시간 초과(" + readTimeout + "): " + spec.relativePath(), e);
+                throw new IOException("모델 다운로드 본문 수신 시간 초과(" + readTimeout + "): " + spec.relativePath()
+                        + "\n" + CHECK_INTERNET, e);
             }
             throw e;
         } finally {
@@ -596,7 +606,8 @@ public final class ModelStore implements AutoCloseable {
         } catch (TimeoutException e) {
             future.cancel(true);
             closeResponseAsyncIfCompleted(future);
-            throw new IOException("모델 다운로드 응답 헤더 시간 초과(" + readTimeout + "): " + request.uri(), e);
+            throw new IOException("모델 다운로드 응답 헤더 시간 초과(" + readTimeout + "): " + request.uri()
+                    + "\n" + CHECK_INTERNET, e);
         } catch (CancellationException e) {
             closeResponseAsyncIfCompleted(future);
             throw new CancellationException("모델 다운로드가 취소되었습니다");
@@ -610,10 +621,8 @@ public final class ModelStore implements AutoCloseable {
                 throw new CancellationException("모델 다운로드가 취소되었습니다");
             }
             Throwable cause = e.getCause();
-            if (cause instanceof IOException io) {
-                throw io;
-            }
-            throw new IOException("모델 다운로드 요청에 실패했습니다: " + request.uri(), cause);
+            throw new IOException("다운로드 서버(" + request.uri().getHost() + ")에 연결하지 못했습니다. " + CHECK_INTERNET
+                    + "\n(" + cause + ")", cause);
         } finally {
             if (cancelToken != null) {
                 cancelToken.clearActiveAbort(abort);

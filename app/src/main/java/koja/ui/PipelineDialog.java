@@ -22,6 +22,7 @@ import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
+import javafx.scene.control.TextArea;
 import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
@@ -43,6 +44,7 @@ import koja.runtime.AppPaths;
 import koja.runtime.AppSettings;
 import koja.runtime.AppSettings.LoadResult;
 import koja.runtime.EngineStore;
+import koja.runtime.LocalServer;
 import koja.runtime.ModelStore;
 import koja.runtime.ModelStore.CancelToken;
 import koja.runtime.ModelStore.ModelSpec;
@@ -276,9 +278,9 @@ final class PipelineDialog {
                         (t.getMessage() == null ? t.toString() : t.getMessage())
                                 + "\n\n다른 창에서 저장한 내용을 보존하기 위해 처리 결과를 덮어쓰지 않았습니다. 최신 프로젝트를 다시 불러옵니다.");
             } else {
-                alert(owner, cancelled ? Alert.AlertType.INFORMATION : Alert.AlertType.ERROR,
-                        cancelled ? "취소했습니다" : "처리에 실패했습니다",
-                        stoppedMessage(cancelled, t));
+                Alert alert = stoppedAlert(cancelled, t);
+                alert.initOwner(owner);
+                alert.showAndWait();
             }
             // 끝난 단계가 디스크에 저장됐다. 화면이 옛 프로젝트를 들고 있으면 저장할 때 그 완료 표시를 덮는다.
             onStopped.run();
@@ -286,6 +288,19 @@ final class PipelineDialog {
 
         dialog.show();
         worker.start();
+    }
+
+    /** 서버 로그는 최대 100줄이라 본문에 넣으면 안내와 단추가 화면 밖으로 밀린다. 접어 둔 세부정보에 넣는다(D-117). */
+    static Alert stoppedAlert(boolean cancelled, Throwable t) {
+        Alert alert = new Alert(cancelled ? Alert.AlertType.INFORMATION : Alert.AlertType.ERROR, stoppedMessage(cancelled, t));
+        alert.setHeaderText(cancelled ? "취소했습니다" : "처리에 실패했습니다");
+        List<String> logs = LocalServer.logsOf(t);
+        if (!cancelled && !logs.isEmpty()) {
+            TextArea log = new TextArea(String.join("\n", logs));
+            log.setEditable(false);
+            alert.getDialogPane().setExpandableContent(log);
+        }
+        return alert;
     }
 
     /** 취소·실패 안내. 중간 저장은 실패해도 번역을 이어 가므로(D-108) 번역한 묶음이 모두 남았다고 말하지 않는다. */

@@ -19,16 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 class LocalServerTest {
     private static List<String> fakeServerCmd(String mode, int port) {
-        String javaBin = Path.of(System.getProperty("java.home"), "bin", AppPaths.executableName("java")).toString();
-        return List.of(
-                javaBin,
-                "-Dfile.encoding=UTF-8",
-                "-Dstdout.encoding=UTF-8",
-                "-Dstderr.encoding=UTF-8",
-                "-cp", System.getProperty("java.class.path"),
-                FakeLocalServer.class.getName(),
-                mode,
-                Integer.toString(port));
+        return FakeLocalServer.command(mode, port);
     }
 
     @Test
@@ -93,7 +84,9 @@ class LocalServerTest {
                         .pollInterval(Duration.ofMillis(100))
                         .start());
         assertTrue(ex.getMessage().contains("42"), "종료 코드 포함 필요: " + ex.getMessage());
-        assertTrue(ex.getMessage().contains("모델 파일 없음"), "UTF-8 로그 포함 필요: " + ex.getMessage());
+        assertFalse(ex.getMessage().contains("모델 파일 없음"), "로그는 메시지에 넣지 않는다: " + ex.getMessage());
+        assertTrue(LocalServer.logsOf(ex).stream().anyMatch(line -> line.contains("모델 파일 없음")),
+                "UTF-8 로그 포함 필요: " + LocalServer.logsOf(ex));
     }
 
     @Test
