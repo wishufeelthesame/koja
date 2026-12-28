@@ -14,7 +14,6 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import javafx.application.Platform;
-import javafx.event.ActionEvent;
 import javafx.event.Event;
 import javafx.event.EventType;
 import javafx.geometry.Bounds;
@@ -25,6 +24,8 @@ import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBase;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Labeled;
+import javafx.scene.control.ListCell;
+import javafx.scene.control.ListView;
 import javafx.scene.control.ScrollBar;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableRow;
@@ -32,13 +33,16 @@ import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TitledPane;
 import javafx.scene.control.Tooltip;
+import javafx.scene.control.skin.ComboBoxListViewSkin;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.PickResult;
 import javafx.scene.text.Text;
+import javafx.stage.Stage;
 import koja.core.Project;
+import koja.core.Project.Flag;
 import koja.core.Project.Row;
 import koja.core.Project.RowKind;
 import koja.core.Project.Speaker;
@@ -48,9 +52,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** 검수 화면을 창 없는 Scene에 올리고 표에 마우스·키 이벤트를 보내 편집을 끝낸다. */
+/** 검수 화면을 띄우지 않은 창에 올리고 표에 마우스·키 이벤트를 보내 편집을 끝낸다. */
 class ReviewViewTest {
     private static final int KIND = 1;
+    private static final int SPEAKER = 2;
     private static final int KO = 3;
     private static final int JA = 4;
 
@@ -69,7 +74,9 @@ class ReviewViewTest {
         fx(() -> {
             view = new ReviewView();
             Scene scene = new Scene(view, 1280, 690);
-            // 창이 없으면 포커스를 받은 노드도 focused가 되지 않는다. 앱처럼 포커스 이동까지 재현하려고 창이 활성인 상태로 둔다.
+            // 띄우지 않은 창에 올린다. 드롭다운의 목록 창은 뜨지 않지만 목록은 실제 이벤트를 처리한다.
+            new Stage().setScene(scene);
+            // 띄우지 않은 창에서는 포커스를 받은 노드도 focused가 되지 않는다. 앱처럼 포커스 이동까지 재현하려고 창이 활성인 상태로 둔다.
             Method windowFocused = Scene.class.getDeclaredMethod("setWindowFocused", boolean.class);
             windowFocused.setAccessible(true);
             windowFocused.invoke(scene, true);
@@ -144,9 +151,13 @@ class ReviewViewTest {
     }
 
     private static void mouse(TableCell<?, ?> cell, EventType<MouseEvent> type) {
+        mouse(cell, type, false);
+    }
+
+    private static void mouse(Node cell, EventType<MouseEvent> type, boolean touch) {
         Bounds b = cell.localToScene(cell.getBoundsInLocal());
         Event.fireEvent(cell, new MouseEvent(type, b.getCenterX(), b.getCenterY(), 0, 0, MouseButton.PRIMARY, 1,
-                false, false, false, false, type == MouseEvent.MOUSE_PRESSED, false, false, false, false, true, null));
+                false, false, false, false, type == MouseEvent.MOUSE_PRESSED, false, false, touch, false, true, null));
     }
 
     /** 칸을 두 번 눌러 편집을 시작하고 글을 바꾼다(typed가 null이면 그대로 둔다). */
@@ -274,14 +285,10 @@ class ReviewViewTest {
                 clickSlowly(target, KIND);
             }
             fx(() -> {
-                TableCell<?, ?> kind = cell(target, KIND);
                 click(target, KIND);
-                @SuppressWarnings("unchecked")
-                ComboBox<RowKind> box = (ComboBox<RowKind>) kind.getGraphic();
-                // 창이 없어 목록을 띄워 고를 수 없다. 값과 선택 이벤트를 직접 넣는다.
-                box.hide();
-                box.setValue(RowKind.QUESTION_KO);
-                Event.fireEvent(box, new ActionEvent());
+                ListView<?> list = openedList(target, KIND);
+                press(list, KeyCode.DOWN);
+                press(list, KeyCode.ENTER);
                 return null;
             });
             settle();
@@ -290,6 +297,187 @@ class ReviewViewTest {
                 assertEquals(RowKind.QUESTION_KO, view.edited().rows().get(target).kind());
                 return null;
             });
+        }
+    }
+
+    /** 편집 중인 드롭다운이 연 목록. */
+    private ListView<?> openedList(int row, int column) {
+        layout();
+        ComboBox<?> box = (ComboBox<?>) cell(row, column).getGraphic();
+        assertTrue(box.isShowing());
+        return (ListView<?>) ((ComboBoxListViewSkin<?>) box.getSkin()).getPopupContent();
+    }
+
+    private ListView<?> openList(int row, int column) throws Exception {
+        clickSlowly(row, column);
+        // 이미 고른 행이면 첫 클릭에 열린다.
+        if (!fx(() -> cell(row, column).isEditing())) {
+            clickSlowly(row, column);
+        }
+        return fx(() -> openedList(row, column));
+    }
+
+    private static void press(Node node, KeyCode code) {
+        Event.fireEvent(node, new KeyEvent(KeyEvent.KEY_PRESSED, "", "", code, false, false, false, false));
+    }
+
+    private void pressAndSettle(Node node, KeyCode code) throws Exception {
+        fx(() -> {
+            press(node, code);
+            return null;
+        });
+        settle();
+    }
+
+    private Row row(int row) throws Exception {
+        return fx(() -> view.edited().rows().get(row));
+    }
+
+    private void assertClosedUnchanged(Row before, int row, int column) throws Exception {
+        assertEquals(before, row(row));
+        fx(() -> {
+            // 닫힌 드롭다운이 칸에 남으면 방향키가 다시 값을 바로 바꾼다.
+            assertFalse(cell(row, column).isEditing());
+            assertNull(cell(row, column).getGraphic());
+            return null;
+        });
+    }
+
+    private void showWithSpeakers() throws Exception {
+        fx(() -> {
+            Project p = project(3, "원문");
+            List<Row> rows = p.rows().stream().map(r -> new Row(r.id(), r.kind(), r.startMs(), "S1", r.ko(), r.ja(),
+                    r.segIds(), List.of(Flag.SPEAKER_UNSURE))).toList();
+            view.show(ReviewEdits.copy(p, null, List.of(new Speaker("S1", "선수A", true), new Speaker("S2", "선수B", true)),
+                    rows, List.of()), dir.resolve("project.json"));
+            layout();
+            return null;
+        });
+    }
+
+    @Test
+    void arrowKeysInListDoNotCommitUntilEnter() throws Exception {
+        showWithSpeakers();
+        for (int column : new int[] { KIND, SPEAKER }) {
+            Row before = row(1);
+            ListView<?> list = openList(1, column);
+            pressAndSettle(list, KeyCode.DOWN);
+            assertEquals(before, row(1));
+            assertTrue(fx(() -> cell(1, column).isEditing()));
+            pressAndSettle(list, KeyCode.ENTER);
+            Row after = row(1);
+            assertEquals(RowKind.QUESTION_KO, after.kind());
+            assertEquals(column == KIND ? "S1" : "S2", after.speakerId());
+            assertFalse(fx(() -> cell(1, column).isEditing()));
+        }
+    }
+
+    @Test
+    void closingListWithoutChoosingKeepsValue() throws Exception {
+        showWithSpeakers();
+        for (int column : new int[] { KIND, SPEAKER }) {
+            Row before = row(1);
+            ListView<?> list = openList(1, column);
+            pressAndSettle(list, KeyCode.DOWN);
+            pressAndSettle(list, KeyCode.ESCAPE);
+            assertClosedUnchanged(before, 1, column);
+
+            // 목록 바깥을 누르면 JavaFX가 목록을 닫는다.
+            ListView<?> again = openList(1, column);
+            pressAndSettle(again, KeyCode.DOWN);
+            fx(() -> {
+                ((ComboBox<?>) cell(1, column).getGraphic()).hide();
+                return null;
+            });
+            settle();
+            assertClosedUnchanged(before, 1, column);
+
+            // 스크롤 막대를 누른 것은 고른 것이 아니다. 목록이 열린 채이고, 바깥을 누르면 취소된다.
+            ListView<?> scrolled = openList(1, column);
+            pressAndSettle(scrolled, KeyCode.DOWN);
+            fx(() -> {
+                scrolled.applyCss();
+                scrolled.layout();
+                Node track = scrolled.lookup(".track");
+                mouse(track, MouseEvent.MOUSE_PRESSED, false);
+                mouse(track, MouseEvent.MOUSE_RELEASED, false);
+                ComboBox<?> box = (ComboBox<?>) cell(1, column).getGraphic();
+                assertTrue(box.isShowing());
+                box.hide();
+                return null;
+            });
+            settle();
+            assertClosedUnchanged(before, 1, column);
+
+            // 같은 값을 다시 골라도 플래그까지 그대로다.
+            ListView<?> same = openList(1, column);
+            pressAndSettle(same, KeyCode.ENTER);
+            assertClosedUnchanged(before, 1, column);
+        }
+    }
+
+    /** 목록 바깥을 누르면, 그 누르기의 처리 도중에 목록이 닫힌다. */
+    @Test
+    void clickingAnotherRowClosesListAndSelectsClickedRow() throws Exception {
+        Row before = row(1);
+        ListView<?> list = openList(1, KIND);
+        TableCell<?, ?> other = fx(() -> {
+            press(list, KeyCode.DOWN);
+            ((ComboBox<?>) cell(1, KIND).getGraphic()).hide();
+            TableCell<?, ?> found = cell(4, KO);
+            mouse(found, MouseEvent.MOUSE_PRESSED);
+            return found;
+        });
+        settle();
+        fx(() -> {
+            mouse(other, MouseEvent.MOUSE_RELEASED);
+            return null;
+        });
+        settle();
+        assertClosedUnchanged(before, 1, KIND);
+        assertEquals(4, fx(() -> table.getSelectionModel().getSelectedIndex()));
+    }
+
+    /** 닫힌 목록의 마무리는 이벤트 뒤로 미뤄진다. 그 사이 같은 칸을 다시 열었으면 새 편집을 닫지 않는다. */
+    @Test
+    void reopeningListRightAfterClosingKeepsItOpen() throws Exception {
+        openList(1, KIND);
+        fx(() -> {
+            TableCell<?, ?> kind = cell(1, KIND);
+            ((ComboBox<?>) kind.getGraphic()).hide();
+            kind.cancelEdit();
+            kind.startEdit();
+            return null;
+        });
+        settle();
+        fx(() -> {
+            assertTrue(cell(1, KIND).isEditing());
+            return openedList(1, KIND);
+        });
+    }
+
+    @Test
+    void clickingListItemCommits() throws Exception {
+        showWithSpeakers();
+        // 터치는 목록이 닫힌 뒤에야 값이 바뀐다.
+        for (boolean touch : new boolean[] { false, true }) {
+            int row = touch ? 2 : 1;
+            for (int column : new int[] { KIND, SPEAKER }) {
+                ListView<?> list = openList(row, column);
+                fx(() -> {
+                    list.applyCss();
+                    list.layout();
+                    ListCell<?> last = list.lookupAll(".list-cell").stream().map(n -> (ListCell<?>) n)
+                            .filter(c -> c.getIndex() == (column == KIND ? 1 : 2)).findFirst().orElseThrow();
+                    mouse(last, MouseEvent.MOUSE_PRESSED, touch);
+                    mouse(last, MouseEvent.MOUSE_RELEASED, touch);
+                    return null;
+                });
+                settle();
+                assertFalse(fx(() -> cell(row, column).isEditing()));
+            }
+            assertEquals(RowKind.QUESTION_KO, row(row).kind());
+            assertEquals("S2", row(row).speakerId());
         }
     }
 

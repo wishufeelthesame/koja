@@ -7,12 +7,16 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javafx.application.Platform;
+import javafx.scene.Node;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TextField;
+import javafx.scene.control.skin.ComboBoxListViewSkin;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseEvent;
 import javafx.util.StringConverter;
 import koja.core.Project.Flag;
 import koja.core.Project.Row;
@@ -103,10 +107,38 @@ final class ReviewCells {
         return row != null && TranslationValidator.needsTranslation(row) ? "-fx-background-color: #FFCDD2;" : "";
     }
 
+    /**
+     * 목록이 닫힐 때 한 번만 고른 값을 넘기거나 취소한다. JavaFX는 방향키로 목록을 지나가기만 해도 콤보 값을 바꾸므로 값 변경으로는 확정할 수 없다.
+     * Enter·Space와 목록 클릭만 확정이고, Esc와 목록 바깥 클릭은 취소다(D-115).
+     */
+    private static void onListClosed(ComboBox<?> box, Runnable confirm, Runnable cancel) {
+        boolean[] chosen = new boolean[1];
+        box.skinProperty().addListener((obs, old, skin) -> {
+            if (skin instanceof ComboBoxListViewSkin<?> listSkin) {
+                Node list = listSkin.getPopupContent();
+                list.addEventFilter(KeyEvent.KEY_PRESSED,
+                        e -> chosen[0] = e.getCode() == KeyCode.ENTER || e.getCode() == KeyCode.SPACE);
+                list.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> chosen[0] = true);
+                // 스크롤 막대는 떼어도 목록이 닫히지 않는다. 닫혔다면 스킨의 필터가 먼저 돌아 이미 아래로 넘겼다.
+                list.addEventFilter(MouseEvent.MOUSE_RELEASED, e -> chosen[0] = false);
+            }
+        });
+        box.setOnShowing(e -> chosen[0] = false);
+        box.setOnHidden(e -> {
+            Runnable finish = chosen[0] ? confirm : cancel;
+            // 터치는 목록이 닫힌 뒤에 값이 바뀌므로 그 이벤트가 끝난 뒤에 마무리한다.
+            Platform.runLater(() -> {
+                // 그 사이 다시 열었으면 새 편집이다.
+                if (!box.isShowing()) {
+                    finish.run();
+                }
+            });
+        });
+    }
+
     /** 행 종류를 드롭다운으로 변경하는 셀. */
     static final class KindCell extends TableCell<Row, RowKind> {
         private final ComboBox<RowKind> box = new ComboBox<>();
-        private boolean updating;
 
         KindCell(BiConsumer<Integer, RowKind> onCommit) {
             box.getItems().addAll(RowKind.values());
@@ -121,17 +153,16 @@ final class ReviewCells {
                     return null;
                 }
             });
-            box.setOnAction(e -> {
-                if (updating || !isEditing()) {
+            onListClosed(box, () -> {
+                RowKind chosen = box.getValue();
+                if (!isEditing() || chosen == null || chosen == getItem()) {
+                    cancelEdit();
                     return;
                 }
-                RowKind chosen = box.getValue();
                 int idx = getIndex();
                 commitEdit(chosen);
-                if (chosen != null) {
-                    onCommit.accept(idx, chosen);
-                }
-            });
+                onCommit.accept(idx, chosen);
+            }, this::cancelEdit);
         }
 
         @Override
@@ -141,12 +172,7 @@ final class ReviewCells {
             }
             super.startEdit();
             if (isEditing()) {
-                updating = true;
-                try {
-                    box.setValue(getItem());
-                } finally {
-                    updating = false;
-                }
+                box.setValue(getItem());
                 setText(null);
                 setGraphic(box);
                 box.requestFocus();
@@ -182,7 +208,6 @@ final class ReviewCells {
         private final ComboBox<String> box = new ComboBox<>();
         private final Supplier<List<Speaker>> speakersSupplier;
         private final Supplier<Map<String, String>> namesSupplier;
-        private boolean updating;
 
         SpeakerCell(
                 Supplier<List<Speaker>> speakersSupplier,
@@ -201,16 +226,17 @@ final class ReviewCells {
                     return null;
                 }
             });
-            box.setOnAction(e -> {
-                if (updating || !isEditing()) {
+            onListClosed(box, () -> {
+                String chosen = box.getValue();
+                // 같은 화자를 다시 골라도 넘기면 화자 확인 플래그가 바뀐다(D-096).
+                if (!isEditing() || chosen == null || chosen.equals(getItem())) {
+                    cancelEdit();
                     return;
                 }
-                String chosen = box.getValue();
                 int idx = getIndex();
-                commitEdit(chosen == null ? UNASSIGNED_SPEAKER : chosen);
-                String nextSpeaker = chosen == null || chosen.isEmpty() ? null : chosen;
-                onCommit.accept(idx, nextSpeaker);
-            });
+                commitEdit(chosen);
+                onCommit.accept(idx, chosen.isEmpty() ? null : chosen);
+            }, this::cancelEdit);
         }
 
         @Override
@@ -221,17 +247,12 @@ final class ReviewCells {
             }
             super.startEdit();
             if (isEditing()) {
-                updating = true;
-                try {
-                    box.getItems().clear();
-                    box.getItems().add(UNASSIGNED_SPEAKER);
-                    for (Speaker s : speakersSupplier.get()) {
-                        box.getItems().add(s.id());
-                    }
-                    box.setValue(row.speakerId() == null ? UNASSIGNED_SPEAKER : row.speakerId());
-                } finally {
-                    updating = false;
+                box.getItems().clear();
+                box.getItems().add(UNASSIGNED_SPEAKER);
+                for (Speaker s : speakersSupplier.get()) {
+                    box.getItems().add(s.id());
                 }
+                box.setValue(row.speakerId() == null ? UNASSIGNED_SPEAKER : row.speakerId());
                 setText(null);
                 setGraphic(box);
                 box.requestFocus();
