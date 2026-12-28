@@ -26,7 +26,7 @@ import koja.core.StageStore.UnitRow;
 /**
  * 검수 행이 rows.json의 어느 절에서 왔는지 행 ID로 찾는다(D-105). project.json 행은 구간 ID만 갖고 있어 구간을 여럿이 나눠 쓰면 구별할 수 없다.
  * ID는 원래 행 `r<N>`, 절 하나 `ru<절>`, 되살린 구간 `rs<구간>`이고 병합하면 두 ID를 `.`으로 잇는다. 출처 뒤의 `_<번호>`는 그 일부가 들어 있다는 뜻,
- * `~<번호>`는 들어 있을 수도 있다는 뜻이다. `+`가 든 ID는 예전 버전이 병합한 행이라 출처가 빠져 있을 수 있다.
+ * `~<번호>`는 들어 있을 수도 있다는 뜻이고 번호 값에는 뜻이 없다. `+`가 든 ID는 예전 버전이 병합한 행이라 출처가 빠져 있을 수 있다.
  */
 final class RowOrigins {
     static final String RESTORED_UNIT_PREFIX = "ru";
@@ -137,7 +137,13 @@ final class RowOrigins {
             String suffix = inside.size() == 1 ? part.suffix() : part.suffix().replace('_', '~');
             inside.forEach(u -> parts.add(new Part(RESTORED_UNIT_PREFIX + u, suffix, List.of(u))));
         }
-        return parts;
+        return compact(parts.stream());
+    }
+
+    /** 같은 출처를 하나로 합치고 번호를 1로 줄인다. 그대로 두면 나눴다 병합할 때마다 ID가 두 배로 길어진다(D-114). */
+    private static List<Part> compact(Stream<Part> parts) {
+        return parts.map(p -> new Part(p.base(), p.suffix().isEmpty() ? "" : p.suffix().contains("~") ? "~1" : "_1", p.unitIds()))
+                .distinct().toList();
     }
 
     private Part part(String text) {
@@ -159,7 +165,8 @@ final class RowOrigins {
 
     /** 두 행을 병합한 행의 ID. */
     String mergedId(Row first, Row second) {
-        return Stream.of(first, second).flatMap(r -> parts(r).stream()).map(Part::id).collect(Collectors.joining("."));
+        return compact(Stream.of(first, second).flatMap(r -> parts(r).stream())).stream()
+                .map(Part::id).collect(Collectors.joining("."));
     }
 
     /** 구간 경계에서 나눈 한쪽의 ID. 한쪽에만 있는 출처는 그대로 두고, 걸친 출처는 이쪽 절만 남긴다. 출처를 모르면 null. */
