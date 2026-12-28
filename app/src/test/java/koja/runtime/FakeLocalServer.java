@@ -13,6 +13,20 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 외부 셸이나 파이썬 없이 JDK만으로 기동·헬스체크·자식 프로세스·비정상 종료 시나리오를 재현한다.
  */
 public final class FakeLocalServer {
+    /** {@code mode}로 도는 서버를 띄우는 명령. */
+    public static List<String> command(String mode, int port) {
+        String javaBin = Path.of(System.getProperty("java.home"), "bin", AppPaths.executableName("java")).toString();
+        return List.of(
+                javaBin,
+                "-Dfile.encoding=UTF-8",
+                "-Dstdout.encoding=UTF-8",
+                "-Dstderr.encoding=UTF-8",
+                "-cp", System.getProperty("java.class.path"),
+                FakeLocalServer.class.getName(),
+                mode,
+                Integer.toString(port));
+    }
+
     public static void main(String[] args) throws Exception {
         String mode = args[0];
         int port = Integer.parseInt(args[1]);
@@ -24,6 +38,14 @@ public final class FakeLocalServer {
         if ("crash".equals(mode)) {
             System.err.println("오류: 모델 파일 없음(테스트 종료)");
             System.err.flush();
+            System.exit(42);
+            return;
+        }
+        if ("noisy-crash".equals(mode)) {
+            for (int i = 1; i <= 100; i++) {
+                System.out.println("load_backend: 로그 " + i + " " + "x".repeat(60));
+            }
+            System.out.flush();
             System.exit(42);
             return;
         }
@@ -88,6 +110,11 @@ public final class FakeLocalServer {
             try (OutputStream out = ex.getResponseBody()) {
                 out.write(body);
             }
+        });
+        server.createContext("/inference", ex -> {
+            System.out.println("CUDA error: out of memory (테스트 종료)");
+            System.out.flush();
+            Runtime.getRuntime().halt(3);
         });
         server.createContext("/health", ex -> {
             int n = healthCalls.incrementAndGet();

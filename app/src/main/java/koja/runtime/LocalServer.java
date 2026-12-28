@@ -340,6 +340,16 @@ public final class LocalServer implements Closeable {
         UNKNOWN
     }
 
+    /** 서버 실패. 로그는 길어서 메시지에 넣지 않고 따로 담는다(D-117). */
+    public static final class ServerFailedException extends IOException {
+        private final List<String> logs;
+
+        ServerFailedException(String message, List<String> logs, Throwable cause) {
+            super(message, cause);
+            this.logs = logs;
+        }
+    }
+
     private final String name;
     private final AtomicInteger port = new AtomicInteger();
     private volatile URI baseUri;
@@ -352,9 +362,7 @@ public final class LocalServer implements Closeable {
     private final Set<ProcessHandle> trackedDescendants = ConcurrentHashMap.newKeySet();
     private final Thread logDrainer;
     private final Thread shutdownHook;
-    private final AtomicBoolean closed = new AtomicBoolean();
-    private volatile boolean hookRegistered;
-    private volatile boolean inShutdownHook;
+    private boolean closed;
 
     private LocalServer(String name, int initialPort, Process process, Config config) {
         this.name = name;
@@ -371,18 +379,12 @@ public final class LocalServer implements Closeable {
                 .name("koja-server-log-" + name)
                 .start(() -> drainLogs(process.getInputStream()));
         this.shutdownHook = new Thread(() -> {
-            inShutdownHook = true;
             try {
                 close();
             } catch (IOException e) {
                 System.err.println("[koja] 종료 훅에서 서버 정리 실패(" + name + "): " + e.getMessage());
             }
         }, "koja-server-shutdown-" + name);
-    }
-
-    private void registerShutdownHook() {
-        Runtime.getRuntime().addShutdownHook(shutdownHook);
-        hookRegistered = true;
     }
 
     public static Builder builder(String name, IntFunction<List<String>> command) {
@@ -442,7 +444,8 @@ public final class LocalServer implements Closeable {
         LocalServer server = new LocalServer(config.name(), initialPort, process, config);
         try {
             server.recordDescendants();
-            server.registerShutdownHook();
+            Runtime.getRuntime().addShutdownHook(server.shutdownHook);
+            LeftoverServer.started(process.toHandle());
             server.waitUntilReady(config);
             return server;
         } catch (Throwable t) {
@@ -453,6 +456,33 @@ public final class LocalServer implements Closeable {
             }
             throw t;
         }
+    }
+
+    /** {@code failure}나 그 원인에 담긴 서버 로그. 없으면 비어 있다. */
+    public static List<String> logsOf(Throwable failure) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t instanceof ServerFailedException e) {
+                return e.logs;
+            }
+        }
+        return List.of();
+    }
+
+    /** 지금까지의 서버 로그를 담은 예외. */
+    public ServerFailedException failure(String message, Throwable cause) {
+        if (!process.isAlive()) {
+            joinLogDrainer(500);
+        }
+        return new ServerFailedException(message, recentLogs(), cause);
+    }
+
+    /** 요청이 실패했을 때 서버가 꺼져 있으면 그 사실과 로그를 담은 예외, 살아 있으면 원래 예외. */
+    public IOException diagnose(IOException requestFailure) throws InterruptedException {
+        // 연결이 먼저 끊기고 프로세스는 조금 뒤에 끝난 것으로 보일 수 있다.
+        if (!process.waitFor(1, TimeUnit.SECONDS)) {
+            return requestFailure;
+        }
+        return failure(name + "가 실행 중 종료되었습니다(종료 코드 " + process.exitValue() + ").", requestFailure);
     }
 
     public String name() {
@@ -496,15 +526,12 @@ public final class LocalServer implements Closeable {
                 throw new CancellationException(name + " 시작이 취소되었습니다");
             }
             if (!process.isAlive()) {
-                joinLogDrainer(500);
-                throw new IOException(name + "가 준비되기 전에 종료되었습니다(종료 코드 " + process.exitValue() + ")."
-                        + formatLogsSuffix());
+                throw failure(name + "가 준비되기 전에 종료되었습니다(종료 코드 " + process.exitValue() + ").", null);
             }
 
             long remainingNanos = deadlineNanos - System.nanoTime();
             if (remainingNanos <= 0) {
-                throw new IOException(name + "가 " + config.startupTimeout() + " 안에 준비되지 않았습니다."
-                        + formatLogsSuffix());
+                throw failure(name + "가 " + config.startupTimeout() + " 안에 준비되지 않았습니다.", null);
             }
 
             if (port.get() > 0) {
@@ -512,13 +539,11 @@ public final class LocalServer implements Closeable {
                 boolean ready = runBoundedHealthCheck(config.healthCheck(), targetUri, remainingNanos);
                 if (ready) {
                     if (System.nanoTime() > deadlineNanos) {
-                        throw new IOException(name + "가 " + config.startupTimeout() + " 안에 준비되지 않았습니다."
-                                + formatLogsSuffix());
+                        throw failure(name + "가 " + config.startupTimeout() + " 안에 준비되지 않았습니다.", null);
                     }
                     if (!process.isAlive()) {
-                        joinLogDrainer(500);
-                        throw new IOException(name + " 프로세스가 헬스체크 직후 종료되었습니다(종료 코드 "
-                                + process.exitValue() + ")." + formatLogsSuffix());
+                        throw failure(name + " 프로세스가 헬스체크 직후 종료되었습니다(종료 코드 "
+                                + process.exitValue() + ").", null);
                     }
                     if (verifyListenerOwnership(port.get())) {
                         return;
@@ -528,17 +553,14 @@ public final class LocalServer implements Closeable {
 
             remainingNanos = deadlineNanos - System.nanoTime();
             if (remainingNanos <= 0) {
-                throw new IOException(name + "가 " + config.startupTimeout() + " 안에 준비되지 않았습니다."
-                        + formatLogsSuffix());
+                throw failure(name + "가 " + config.startupTimeout() + " 안에 준비되지 않았습니다.", null);
             }
 
             long waitNanos = Math.min(pollNanos, remainingNanos);
             try {
                 // sleep 대신 waitFor로 대기하면 프로세스가 일찍 죽었을 때 즉시 깨어난다.
                 if (process.waitFor(waitNanos, TimeUnit.NANOSECONDS)) {
-                    joinLogDrainer(500);
-                    throw new IOException(name + "가 준비되기 전에 종료되었습니다(종료 코드 " + process.exitValue() + ")."
-                            + formatLogsSuffix());
+                    throw failure(name + "가 준비되기 전에 종료되었습니다(종료 코드 " + process.exitValue() + ").", null);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -719,19 +741,12 @@ public final class LocalServer implements Closeable {
     /**
      * 서버와 모든 하위 프로세스를 정리하고 종료 완료를 확인한다(GPU 메모리 해제 보장, 절대 규칙 5).
      * 강제 종료 후에도 생존 프로세스가 남으면 {@link IOException}을 던져 다음 GPU 단계 진입을 막는다.
-     * 여러 번 불러도 안전하다.
+     * 여러 번 불러도 안전하다. 닫는 중에 앱이 끝나면 종료 훅이 여기서 기다려 JVM이 정리를 끊지 못한다(D-117).
      */
     @Override
-    public void close() throws IOException {
-        if (!closed.compareAndSet(false, true)) {
+    public synchronized void close() throws IOException {
+        if (closed) {
             return;
-        }
-        if (hookRegistered && !inShutdownHook) {
-            try {
-                Runtime.getRuntime().removeShutdownHook(shutdownHook);
-            } catch (IllegalStateException ignored) {
-                // JVM 종료 중이면 훅 제거가 불가능하다.
-            }
         }
         IOException stopFailure = null;
         try {
@@ -742,6 +757,27 @@ public final class LocalServer implements Closeable {
         }
         if (stopFailure != null) {
             throw stopFailure;
+        }
+        closed = true;
+        LeftoverServer.stopped();
+        try {
+            Runtime.getRuntime().removeShutdownHook(shutdownHook);
+        } catch (IllegalStateException ignored) {
+            // JVM 종료 중이면 훅 제거가 불가능하다.
+        }
+    }
+
+    /** 이 앱의 자식이 아닌 프로세스와 그 하위 프로세스를 강제로 끝내고 끝난 것을 확인한다. */
+    static void killTree(ProcessHandle root) throws IOException {
+        List<ProcessHandle> tree = new ArrayList<>(collectDescendants(root));
+        tree.add(root);
+        tree.forEach(LocalServer::tryDestroyForcibly);
+        if (waitDescendantsExitUninterruptibly(tree, System.nanoTime() + FORCE_EXIT_WAIT.toNanos())) {
+            Thread.currentThread().interrupt();
+        }
+        if (anyAlive(tree)) {
+            throw new IOException("지난 실행에서 남은 엔진 서버(PID " + root.pid()
+                    + ")를 끝내지 못했습니다. 그 프로세스를 끝내고 다시 실행하세요.");
         }
     }
 
@@ -947,14 +983,6 @@ public final class LocalServer implements Closeable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-    }
-
-    private String formatLogsSuffix() {
-        List<String> tail = recentLogs();
-        if (tail.isEmpty()) {
-            return "";
-        }
-        return "\n" + String.join("\n", tail);
     }
 
     static void applyEnvironment(
