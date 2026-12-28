@@ -445,7 +445,6 @@ public final class LocalServer implements Closeable {
         try {
             server.recordDescendants();
             Runtime.getRuntime().addShutdownHook(server.shutdownHook);
-            LeftoverServer.started(process.toHandle());
             server.waitUntilReady(config);
             return server;
         } catch (Throwable t) {
@@ -744,40 +743,26 @@ public final class LocalServer implements Closeable {
      * 여러 번 불러도 안전하다. 닫는 중에 앱이 끝나면 종료 훅이 여기서 기다려 JVM이 정리를 끊지 못한다(D-117).
      */
     @Override
-    public synchronized void close() throws IOException {
-        if (closed) {
-            return;
-        }
-        IOException stopFailure = null;
-        try {
+    public void close() throws IOException {
+        IOException stopFailure;
+        // 종료 훅은 프로세스 정리까지만 기다린다. HTTP 정리까지 기다리면 앱이 늦게 끝날 수 있다.
+        synchronized (this) {
+            if (closed) {
+                return;
+            }
+            // 실패해도 다시 시도하지 않는다. 그사이 PID가 재사용되면 남의 하위 프로세스를 모을 수 있다.
+            closed = true;
             stopFailure = terminateProcessTree(name, process, trackedDescendants, shutdownGracePeriod);
-        } finally {
-            joinLogDrainer(1000);
-            httpClient.close();
         }
-        if (stopFailure != null) {
-            throw stopFailure;
-        }
-        closed = true;
-        LeftoverServer.stopped();
         try {
             Runtime.getRuntime().removeShutdownHook(shutdownHook);
         } catch (IllegalStateException ignored) {
             // JVM 종료 중이면 훅 제거가 불가능하다.
         }
-    }
-
-    /** 이 앱의 자식이 아닌 프로세스와 그 하위 프로세스를 강제로 끝내고 끝난 것을 확인한다. */
-    static void killTree(ProcessHandle root) throws IOException {
-        List<ProcessHandle> tree = new ArrayList<>(collectDescendants(root));
-        tree.add(root);
-        tree.forEach(LocalServer::tryDestroyForcibly);
-        if (waitDescendantsExitUninterruptibly(tree, System.nanoTime() + FORCE_EXIT_WAIT.toNanos())) {
-            Thread.currentThread().interrupt();
-        }
-        if (anyAlive(tree)) {
-            throw new IOException("지난 실행에서 남은 엔진 서버(PID " + root.pid()
-                    + ")를 끝내지 못했습니다. 그 프로세스를 끝내고 다시 실행하세요.");
+        joinLogDrainer(1000);
+        httpClient.close();
+        if (stopFailure != null) {
+            throw stopFailure;
         }
     }
 

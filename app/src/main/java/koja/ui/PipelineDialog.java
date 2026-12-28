@@ -44,7 +44,6 @@ import koja.runtime.AppPaths;
 import koja.runtime.AppSettings;
 import koja.runtime.AppSettings.LoadResult;
 import koja.runtime.EngineStore;
-import koja.runtime.LeftoverServer;
 import koja.runtime.LocalServer;
 import koja.runtime.ModelStore;
 import koja.runtime.ModelStore.CancelToken;
@@ -203,7 +202,6 @@ final class PipelineDialog {
                     if (lock == null) {
                         throw new IOException("다른 koja 창에서 전사·화자 구분·구조화·번역을 하고 있습니다. 끝난 뒤 다시 실행하세요.");
                     }
-                    LeftoverServer.cleanUp(lockFile.resolveSibling("pipeline.server"));
                     return process();
                 }
             }

@@ -69,7 +69,7 @@ poc/            M0 비교 실험 스크립트 (Python + uv, 앱과 분리). 사�
   src/main/java/koja/engine  단계 엔진 인터페이스(Transcriber / Diarizer / LlmClient / FrameReader), 로컬 LLM 클라이언트(LlamaServerClient, LlamaModel), 순차 파이프라인 (Pipeline), sherpa-onnx 로컬 VAD(Vad)·CAM++ 화자 구분(SherpaDiarizer)·모델 명세(SherpaModels)·네이티브 로더(SherpaNative)·WAV 읽기(WavAudio)
   src/main/java/koja/engine/whisper  로컬 STT 2회 방식 (WhisperTranscriber: whisper-server 호출, 응답 파싱, WAV 자르기)
   src/main/java/koja/media    ffmpeg 호출 (가져오기: audio.wav, proxy.mp4)
-  src/main/java/koja/runtime  ffmpeg 위치·인코더(Ffmpeg), whisper-server 위치·실행·모델(WhisperServer), llama-server 위치·실행 환경(LlamaServer), 데이터·모델·엔진 경로(AppPaths), 모델 다운로드(ModelStore), 윈도우 엔진 받기·설치(EngineStore), 로컬 HTTP 서버(LocalServer), 남은 엔진 서버 정리(LeftoverServer), OS 비밀값 보관(SecretStore)
+  src/main/java/koja/runtime  ffmpeg 위치·인코더(Ffmpeg), whisper-server 위치·실행·모델(WhisperServer), llama-server 위치·실행 환경(LlamaServer), 데이터·모델·엔진 경로(AppPaths), 모델 다운로드(ModelStore), 윈도우 엔진 받기·설치(EngineStore), 로컬 HTTP 서버(LocalServer), OS 비밀값 보관(SecretStore)
   src/main/java/koja/export   구글 OAuth 로그인·클라이언트 보관(GoogleAuth, 루프백 + PKCE), 시트 요청 본문(SheetLayout), Drive·Sheets 호출(SheetsExporter), drive.file PoC(DriveFolderPoc)
   src/test/java/           JUnit 테스트
 ```
