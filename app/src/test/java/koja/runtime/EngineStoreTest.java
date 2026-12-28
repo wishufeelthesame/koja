@@ -172,6 +172,26 @@ class EngineStoreTest {
         assertFalse(Files.exists(old));
     }
 
+    /** 되돌리기까지 막혀 백업만 남은 뒤 빈 엔진 폴더가 생긴 경우다. 빈 폴더를 이전 엔진으로 보고 백업을 지우면 안 된다. */
+    @Test
+    void failedSwapKeepsBackupWhenEngineFolderIsEmpty(@TempDir Path temp) throws Exception {
+        Path target = Files.createDirectories(temp.resolve("tool"));
+        Path old = temp.resolve(".old-tool");
+        Path stage = temp.resolve(".staging-tool");
+        Files.writeString(Files.createDirectories(old).resolve(EngineStore.MARKER), "previous");
+        assertThrows(IOException.class, () -> EngineStore.swap(stage, target, old));
+        assertEquals("previous", Files.readString(target.resolve(EngineStore.MARKER)));
+        assertFalse(Files.exists(old));
+
+        // 새 엔진을 놓으면 백업은 지운다.
+        Files.move(target, old);
+        Files.createDirectories(target);
+        Files.writeString(Files.createDirectories(stage).resolve(EngineStore.MARKER), "new");
+        EngineStore.swap(stage, target, old);
+        assertEquals("new", Files.readString(target.resolve(EngineStore.MARKER)));
+        assertFalse(Files.exists(old));
+    }
+
     @Test
     void interruptCancelsUnpacking(@TempDir Path temp) throws Exception {
         Engine tool = engine("tool", zip(Map.of("Release/tool.exe", "exe")), List.of("Release/tool.exe"), "v1\n");
