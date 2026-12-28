@@ -6,6 +6,7 @@ PR마다 `Unreleased`에 한 줄씩 추가한다. 릴리스할 때 `Unreleased`�
 ## Unreleased
 
 ### 추가
+- 5단계 구조화 회귀 테스트: 기호뿐인 단위의 새 행 표시, 겹친 단어의 한국어 후보 경계, 화자 미배정 질문, 한국어 후보가 빈 행의 시작 시각. 동작은 그대로다(D-111)
 - 일본어가 빈 행만 다시 번역하기: 모든 단계가 끝난 뒤 처리 메뉴 실행(Ctrl/Cmd+R)에서 확인하면 그 행만 묻고, 채워진 번역은 바꾸지 않는다(D-108)
 - 맥 설치·첫 실행 안내(`README.md`: 임시 서명 Gatekeeper 차단 시 시스템 설정 "그래도 열기"·`xattr` 해제 방법, 번들 `llama-server` 기준 최소 macOS 13.3 이상 명시)와 이번 목표 워커 추가 결정(D-097)
 - Google 시트 내보내기(D-090~D-093): 파일 → Google 시트로 내보내기…(Ctrl/Cmd+E, `koja.ui.ExportDialog`)에서 영상 정보·드라이브 폴더·OAuth 클라이언트를 받아 로그인 → 새 시트 만들기 → 내용 쓰기. 배치·서식·검수 표시(`koja.export.SheetLayout`), Drive·Sheets 호출과 실패·취소 때 만든 시트 삭제(`SheetsExporter`), 클라이언트 OS 보관소 저장·만료된 로그인 이어 하기(`GoogleAuth.authorize`). 실제 구글 계정 확인은 남음
