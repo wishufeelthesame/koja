@@ -49,7 +49,18 @@ public final class WhisperTranscriber implements Transcriber {
     /** whisper-server를 띄운다. 모델은 {@link WhisperServer#MODEL}을 ModelStore로 미리 받아 둔다. */
     public static WhisperTranscriber start(Path model, Vad vad) throws IOException {
         LocalServer server = WhisperServer.start(model);
-        return new WhisperTranscriber(new WhisperClient(server.httpClient(), server.baseUri()), vad, server);
+        return new WhisperTranscriber(inference(server), vad, server);
+    }
+
+    static Inference inference(LocalServer server) {
+        WhisperClient client = new WhisperClient(server.httpClient(), server.baseUri());
+        return (wav, language) -> {
+            try {
+                return client.transcribe(wav, language);
+            } catch (IOException e) {
+                throw server.diagnose(e);
+            }
+        };
     }
 
     @Override

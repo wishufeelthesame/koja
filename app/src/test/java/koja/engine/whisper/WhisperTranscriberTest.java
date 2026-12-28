@@ -17,6 +17,8 @@ import koja.core.Project.Word;
 import koja.core.StageStore;
 import koja.core.StageStore.SttResult;
 import koja.engine.whisper.WhisperTranscriber.Span;
+import koja.runtime.FakeLocalServer;
+import koja.runtime.LocalServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -154,5 +156,21 @@ class WhisperTranscriberTest {
         b[22] = 2;
         Files.write(f, b);
         assertThrows(IOException.class, () -> Wav.open(f).close());
+    }
+
+    @Test
+    void namesEngineAndKeepsLogWhenServerDiesDuringInference() throws Exception {
+        try (LocalServer server = LocalServer.builder("whisper-server", port -> FakeLocalServer.command("ok", port))
+                .healthCheck(LocalServer.HealthCheck.httpOk("/"))
+                .start()) {
+            WhisperTranscriber.Inference inference = WhisperTranscriber.inference(server);
+
+            // 두 번째는 이미 꺼진 서버에 보낸 요청이다.
+            for (int i = 0; i < 2; i++) {
+                IOException e = assertThrows(IOException.class, () -> inference.transcribe(new byte[100], "auto"));
+                assertTrue(e.getMessage().contains("whisper-server") && e.getMessage().contains("종료 코드 3"), e.toString());
+                assertTrue(LocalServer.logsOf(e).stream().anyMatch(line -> line.contains("out of memory")), e.toString());
+            }
+        }
     }
 }
