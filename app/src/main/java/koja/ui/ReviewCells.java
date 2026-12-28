@@ -2,20 +2,24 @@ package koja.ui;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import javafx.application.Platform;
+import javafx.event.EventTarget;
 import javafx.scene.Node;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.ListCell;
+import javafx.scene.control.ListView;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TextField;
 import javafx.scene.control.skin.ComboBoxListViewSkin;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.util.StringConverter;
 import koja.core.Project.Flag;
@@ -108,32 +112,36 @@ final class ReviewCells {
     }
 
     /**
-     * 목록이 닫힐 때 한 번만 고른 값을 넘기거나 취소한다. JavaFX는 방향키로 목록을 지나가기만 해도 콤보 값을 바꾸므로 값 변경으로는 확정할 수 없다.
-     * Enter·Space와 목록 클릭만 확정이고, Esc와 목록 바깥 클릭은 취소다(D-115).
+     * 목록이 닫힐 때 한 번만 고른 값을 넘긴다. 고르지 않고 닫았으면 null이다. JavaFX는 방향키로 목록을 지나가기만 해도 콤보 값을 바꾸므로
+     * 값 변경으로는 확정할 수 없다. Enter·Space와 항목 클릭만 확정이고, Esc와 목록 바깥 클릭은 취소다(D-115).
      */
-    private static void onListClosed(ComboBox<?> box, Runnable confirm, Runnable cancel) {
-        boolean[] chosen = new boolean[1];
+    private static <T> void onListClosed(ComboBox<T> box, Consumer<T> finish) {
+        int[] picked = { -1 };
         box.skinProperty().addListener((obs, old, skin) -> {
             if (skin instanceof ComboBoxListViewSkin<?> listSkin) {
-                Node list = listSkin.getPopupContent();
-                list.addEventFilter(KeyEvent.KEY_PRESSED,
-                        e -> chosen[0] = e.getCode() == KeyCode.ENTER || e.getCode() == KeyCode.SPACE);
-                list.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> chosen[0] = true);
-                // 스크롤 막대는 떼어도 목록이 닫히지 않는다. 닫혔다면 스킨의 필터가 먼저 돌아 이미 아래로 넘겼다.
-                list.addEventFilter(MouseEvent.MOUSE_RELEASED, e -> chosen[0] = false);
+                ListView<?> list = (ListView<?>) listSkin.getPopupContent();
+                list.addEventFilter(KeyEvent.KEY_PRESSED, e -> picked[0] =
+                        e.getCode() == KeyCode.ENTER || e.getCode() == KeyCode.SPACE ? list.getFocusModel().getFocusedIndex() : -1);
+                // 터치는 목록이 닫힌 뒤에야 콤보 값이 바뀌므로 누른 항목을 기억한다.
+                list.addEventFilter(MouseEvent.MOUSE_PRESSED,
+                        e -> picked[0] = e.getButton() == MouseButton.PRIMARY ? itemIndex(e.getTarget()) : -1);
+                list.addEventFilter(MouseEvent.MOUSE_DRAGGED, e -> {
+                    // 손가락으로 밀면 JavaFX도 고르지 않는다.
+                    if (e.isSynthesized()) {
+                        picked[0] = -1;
+                    }
+                });
             }
         });
-        box.setOnShowing(e -> chosen[0] = false);
-        box.setOnHidden(e -> {
-            Runnable finish = chosen[0] ? confirm : cancel;
-            // 터치는 목록이 닫힌 뒤에 값이 바뀌므로 그 이벤트가 끝난 뒤에 마무리한다.
-            Platform.runLater(() -> {
-                // 그 사이 다시 열었으면 새 편집이다.
-                if (!box.isShowing()) {
-                    finish.run();
-                }
-            });
-        });
+        box.setOnShowing(e -> picked[0] = -1);
+        box.setOnHidden(e -> finish.accept(picked[0] < 0 ? null : box.getItems().get(picked[0])));
+    }
+
+    /** 누른 목록 항목의 번호. 스크롤 막대나 빈 줄이면 -1. */
+    private static int itemIndex(EventTarget target) {
+        return Stream.iterate((Node) target, Objects::nonNull, Node::getParent)
+                .filter(n -> n instanceof ListCell<?> c && !c.isEmpty())
+                .mapToInt(n -> ((ListCell<?>) n).getIndex()).findFirst().orElse(-1);
     }
 
     /** 행 종류를 드롭다운으로 변경하는 셀. */
@@ -153,8 +161,7 @@ final class ReviewCells {
                     return null;
                 }
             });
-            onListClosed(box, () -> {
-                RowKind chosen = box.getValue();
+            onListClosed(box, chosen -> {
                 if (!isEditing() || chosen == null || chosen == getItem()) {
                     cancelEdit();
                     return;
@@ -162,7 +169,7 @@ final class ReviewCells {
                 int idx = getIndex();
                 commitEdit(chosen);
                 onCommit.accept(idx, chosen);
-            }, this::cancelEdit);
+            });
         }
 
         @Override
@@ -226,8 +233,7 @@ final class ReviewCells {
                     return null;
                 }
             });
-            onListClosed(box, () -> {
-                String chosen = box.getValue();
+            onListClosed(box, chosen -> {
                 // 같은 화자를 다시 골라도 넘기면 화자 확인 플래그가 바뀐다(D-096).
                 if (!isEditing() || chosen == null || chosen.equals(getItem())) {
                     cancelEdit();
@@ -236,7 +242,7 @@ final class ReviewCells {
                 int idx = getIndex();
                 commitEdit(chosen);
                 onCommit.accept(idx, chosen.isEmpty() ? null : chosen);
-            }, this::cancelEdit);
+            });
         }
 
         @Override

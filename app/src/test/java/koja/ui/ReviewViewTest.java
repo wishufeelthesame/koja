@@ -155,9 +155,22 @@ class ReviewViewTest {
     }
 
     private static void mouse(Node cell, EventType<MouseEvent> type, boolean touch) {
+        mouse(cell, type, touch, MouseButton.PRIMARY);
+    }
+
+    private static void mouse(Node cell, EventType<MouseEvent> type, boolean touch, MouseButton button) {
         Bounds b = cell.localToScene(cell.getBoundsInLocal());
-        Event.fireEvent(cell, new MouseEvent(type, b.getCenterX(), b.getCenterY(), 0, 0, MouseButton.PRIMARY, 1,
-                false, false, false, false, type == MouseEvent.MOUSE_PRESSED, false, false, touch, false, true, null));
+        boolean down = type != MouseEvent.MOUSE_RELEASED;
+        Event.fireEvent(cell, new MouseEvent(type, b.getCenterX(), b.getCenterY(), 0, 0, button, 1,
+                false, false, false, false, down && button == MouseButton.PRIMARY, false,
+                down && button == MouseButton.SECONDARY, touch, false, true, null));
+    }
+
+    private static ListCell<?> item(ListView<?> list, int index) {
+        list.applyCss();
+        list.layout();
+        return list.lookupAll(".list-cell").stream().map(n -> (ListCell<?>) n)
+                .filter(c -> c.getIndex() == index).findFirst().orElseThrow();
     }
 
     /** 칸을 두 번 눌러 편집을 시작하고 글을 바꾼다(typed가 null이면 그대로 둔다). */
@@ -456,6 +469,48 @@ class ReviewViewTest {
         });
     }
 
+    /** 오른쪽 단추, 빈 줄, 손가락으로 민 것은 목록을 닫아도 고른 것이 아니다. */
+    @Test
+    void onlyChoosingAnItemCommits() throws Exception {
+        showWithSpeakers();
+        Row before = row(1);
+        for (String how : List.of("오른쪽 단추", "빈 줄", "밀기")) {
+            ListView<?> list = openList(1, KIND);
+            fx(() -> {
+                press(list, KeyCode.DOWN);
+                boolean touch = how.equals("밀기");
+                Node target = how.equals("빈 줄") ? list : item(list, touch ? 1 : 0);
+                MouseButton button = how.equals("오른쪽 단추") ? MouseButton.SECONDARY : MouseButton.PRIMARY;
+                mouse(target, MouseEvent.MOUSE_PRESSED, touch, button);
+                if (touch) {
+                    mouse(target, MouseEvent.MOUSE_DRAGGED, true, button);
+                }
+                mouse(target, MouseEvent.MOUSE_RELEASED, touch, button);
+                return null;
+            });
+            settle();
+            assertClosedUnchanged(before, 1, KIND);
+        }
+    }
+
+    /** 확정한 직후 저장해도 고른 값이 들어간다. 저장은 commitActiveEdit·edited·markSaved 순서로 부른다. */
+    @Test
+    void savingRightAfterEnterIncludesChosenValue() throws Exception {
+        ListView<?> list = openList(1, KIND);
+        fx(() -> {
+            press(list, KeyCode.DOWN);
+            press(list, KeyCode.ENTER);
+            view.commitActiveEdit();
+            Project saved = view.edited();
+            view.markSaved(saved);
+            assertEquals(RowKind.QUESTION_KO, saved.rows().get(1).kind());
+            return null;
+        });
+        settle();
+        assertEquals(RowKind.QUESTION_KO, row(1).kind());
+        assertFalse(fx(() -> view.dirty()));
+    }
+
     @Test
     void clickingListItemCommits() throws Exception {
         showWithSpeakers();
@@ -465,10 +520,7 @@ class ReviewViewTest {
             for (int column : new int[] { KIND, SPEAKER }) {
                 ListView<?> list = openList(row, column);
                 fx(() -> {
-                    list.applyCss();
-                    list.layout();
-                    ListCell<?> last = list.lookupAll(".list-cell").stream().map(n -> (ListCell<?>) n)
-                            .filter(c -> c.getIndex() == (column == KIND ? 1 : 2)).findFirst().orElseThrow();
+                    ListCell<?> last = item(list, column == KIND ? 1 : 2);
                     mouse(last, MouseEvent.MOUSE_PRESSED, touch);
                     mouse(last, MouseEvent.MOUSE_RELEASED, touch);
                     return null;
