@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.File;
+import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -31,17 +33,39 @@ class VideoPlayerPaneTest {
     /** 이 컴퓨터의 관리 공유(C$)를 네트워크 경로로 연다. 공유에 들어갈 권한이 없으면 건너뛴다. */
     @Test
     @EnabledOnOs(OS.WINDOWS)
-    // Media가 파일을 잡고 있어 테스트가 끝날 때 폴더를 지울 수 없다. 64바이트짜리 파일이라 남겨 둔다.
+    // JavaFX가 파일을 잡고 있어 테스트가 끝날 때 폴더를 지울 수 없다. 64바이트짜리 파일이라 남겨 둔다.
     void opensNetworkPath(@TempDir(cleanup = CleanupMode.NEVER) Path tmp) throws Exception {
-        // Media는 만들 때 파일 앞부분의 형식 표시까지만 읽는다.
-        byte[] header = new byte[64];
-        System.arraycopy("ftypisom".getBytes(StandardCharsets.US_ASCII), 0, header, 4, 8);
-        Path local = Files.write(tmp.resolve("한글 영상.mp4"), header).toRealPath();
+        Path local = mp4Header(tmp).toRealPath();
         String drive = local.getRoot().toString().substring(0, 1);
         Path network = Path.of("\\\\127.0.0.1\\" + drive + "$\\" + local.getRoot().relativize(local));
         assumeTrue(Files.isRegularFile(network), "관리 공유를 열 수 없음: " + network);
         assertEquals(network.toFile(), new File(URI.create(VideoPlayerPane.mediaUrl(network.toUri()))));
-        assertThrows(RuntimeException.class, () -> new Media(network.toUri().toString()));
-        assertDoesNotThrow(() -> new Media(VideoPlayerPane.mediaUrl(network.toUri())));
+        // 바꾸지 않은 주소는 Media까지 만들어지고 재생기가 파일을 열 때 실패한다.
+        InvocationTargetException e = assertThrows(InvocationTargetException.class, () -> openLikePlayer(network.toUri().toString()));
+        assertEquals(IllegalArgumentException.class, e.getCause().getClass());
+        assertDoesNotThrow(() -> openLikePlayer(VideoPlayerPane.mediaUrl(network.toUri())));
+    }
+
+    /** MediaPlayer가 파일을 여는 단계만 한다. 소리와 코덱이 필요 없다. */
+    private static void openLikePlayer(String url) throws Exception {
+        new Media(url);
+        Class<?> type = Class.forName("com.sun.media.jfxmedia.locator.Locator");
+        Object locator = type.getConstructor(URI.class).newInstance(URI.create(url));
+        type.getMethod("init").invoke(locator);
+        Object connection = type.getMethod("createConnectionHolder").invoke(locator);
+        Class.forName("com.sun.media.jfxmedia.locator.ConnectionHolder").getMethod("closeConnection").invoke(connection);
+    }
+
+    @Test
+    void playerOpensLocalPath(@TempDir(cleanup = CleanupMode.NEVER) Path tmp) throws Exception {
+        Path video = mp4Header(tmp);
+        assertDoesNotThrow(() -> openLikePlayer(VideoPlayerPane.mediaUrl(video.toUri())));
+    }
+
+    /** JavaFX는 재생 전에 파일 앞부분의 형식 표시만 읽는다. */
+    private static Path mp4Header(Path dir) throws IOException {
+        byte[] header = new byte[64];
+        System.arraycopy("ftypisom".getBytes(StandardCharsets.US_ASCII), 0, header, 4, 8);
+        return Files.write(dir.resolve("한글 영상.mp4"), header);
     }
 }
