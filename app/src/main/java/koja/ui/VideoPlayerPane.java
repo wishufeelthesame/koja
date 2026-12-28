@@ -79,7 +79,7 @@ final class VideoPlayerPane extends BorderPane {
     }
 
     /**
-     * 윈도우 네트워크 경로(\\서버\공유)의 주소는 file://서버/공유/…인데 JavaFX는 서버 이름이 따로 있는 file: 주소를 열지 못한다.
+     * 윈도우 네트워크 경로(\\서버\공유)의 주소는 file://서버/공유/…인데 JavaFX 재생기는 서버 이름이 따로 있는 file: 주소를 열지 못한다.
      * 서버 이름까지 경로에 넣은 file:////서버/공유/…로 바꾼다.
      */
     static String mediaUrl(URI video) {

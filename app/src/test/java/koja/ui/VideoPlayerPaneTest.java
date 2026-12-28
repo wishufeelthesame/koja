@@ -20,7 +20,7 @@ import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 
 class VideoPlayerPaneTest {
-    /** JavaFX는 서버 이름이 든 file: 주소를 열지 못한다. 경로에 서버 이름을 넣은 주소는 연다. */
+    /** JavaFX 재생기는 서버 이름이 든 file: 주소를 열지 못한다. 경로에 서버 이름을 넣은 주소는 연다. */
     @Test
     void networkPathHasNoHostPart() {
         String url = VideoPlayerPane.mediaUrl(URI.create("file://server/share/%ED%95%9C%20a.mp4"));
