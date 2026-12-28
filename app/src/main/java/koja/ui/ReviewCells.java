@@ -8,7 +8,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import javafx.event.EventTarget;
+import javafx.event.EventDispatcher;
 import javafx.scene.Node;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.ListCell;
@@ -113,35 +113,48 @@ final class ReviewCells {
 
     /**
      * 목록이 닫힐 때 한 번만 고른 값을 넘긴다. 고르지 않고 닫았으면 null이다. JavaFX는 방향키로 목록을 지나가기만 해도 콤보 값을 바꾸므로
-     * 값 변경으로는 확정할 수 없다. Enter·Space와 항목 클릭만 확정이고, Esc와 목록 바깥 클릭은 취소다(D-115).
+     * 값 변경으로는 확정할 수 없다. Enter·Space와 항목 클릭(누른 항목 위에서 떼기)만 확정이고, Esc와 목록 바깥 클릭은 취소다(D-115).
      */
     private static <T> void onListClosed(ComboBox<T> box, Consumer<T> finish) {
         int[] picked = { -1 };
+        int[] pressed = { -1 };
         box.skinProperty().addListener((obs, old, skin) -> {
             if (skin instanceof ComboBoxListViewSkin<?> listSkin) {
                 ListView<?> list = (ListView<?>) listSkin.getPopupContent();
                 list.addEventFilter(KeyEvent.KEY_PRESSED, e -> picked[0] =
                         e.getCode() == KeyCode.ENTER || e.getCode() == KeyCode.SPACE ? list.getFocusModel().getFocusedIndex() : -1);
-                // 터치는 목록이 닫힌 뒤에야 콤보 값이 바뀌므로 누른 항목을 기억한다.
                 list.addEventFilter(MouseEvent.MOUSE_PRESSED,
-                        e -> picked[0] = e.getButton() == MouseButton.PRIMARY ? itemIndex(e.getTarget()) : -1);
+                        e -> pressed[0] = e.getButton() == MouseButton.PRIMARY ? itemIndex(list, e) : -1);
                 list.addEventFilter(MouseEvent.MOUSE_DRAGGED, e -> {
                     // 손가락으로 밀면 JavaFX도 고르지 않는다.
                     if (e.isSynthesized()) {
-                        picked[0] = -1;
+                        pressed[0] = -1;
                     }
+                });
+                // 스킨이 먼저 등록한 필터가 떼는 순간 목록을 닫는다. 그보다 앞서 정해야 해서 필터가 아니라 디스패처에서 본다.
+                // 터치는 목록이 닫힌 뒤에야 콤보 값이 바뀌므로 콤보 값이 아니라 항목 번호를 기억한다.
+                EventDispatcher dispatcher = list.getEventDispatcher();
+                list.setEventDispatcher((e, tail) -> {
+                    if (e instanceof MouseEvent m && m.getEventType() == MouseEvent.MOUSE_RELEASED) {
+                        picked[0] = itemIndex(list, m) == pressed[0] ? pressed[0] : -1;
+                    }
+                    return dispatcher.dispatchEvent(e, tail);
                 });
             }
         });
-        box.setOnShowing(e -> picked[0] = -1);
+        box.setOnShowing(e -> picked[0] = pressed[0] = -1);
         box.setOnHidden(e -> finish.accept(picked[0] < 0 ? null : box.getItems().get(picked[0])));
     }
 
-    /** 누른 목록 항목의 번호. 스크롤 막대나 빈 줄이면 -1. */
-    private static int itemIndex(EventTarget target) {
-        return Stream.iterate((Node) target, Objects::nonNull, Node::getParent)
-                .filter(n -> n instanceof ListCell<?> c && !c.isEmpty())
+    /** 마우스가 놓인 목록 항목의 번호. 스크롤 막대, 빈 줄, 목록 밖이면 -1. 누른 채 끌면 이벤트가 누른 항목으로 계속 오므로 좌표도 본다. */
+    private static int itemIndex(ListView<?> list, MouseEvent e) {
+        return Stream.iterate((Node) e.getTarget(), Objects::nonNull, Node::getParent)
+                .filter(n -> n instanceof ListCell<?> c && !c.isEmpty() && isOver(c, e) && isOver(list, e))
                 .mapToInt(n -> ((ListCell<?>) n).getIndex()).findFirst().orElse(-1);
+    }
+
+    private static boolean isOver(Node node, MouseEvent e) {
+        return node.contains(node.sceneToLocal(e.getSceneX(), e.getSceneY()));
     }
 
     /** 행 종류를 드롭다운으로 변경하는 셀. */

@@ -234,7 +234,7 @@ final class ReviewEdits {
         if (!usesParentSegments(project, rowsResult)) {
             return joinJapaneseUnitText(new RowOrigins(rowsResult).of(row).exactUnits());
         }
-        return RowOrigins.divided(row) ? "" : joinJapaneseSegmentText(project, row.segIds());
+        return RowOrigins.maybePartial(row) ? "" : joinJapaneseSegmentText(project, row.segIds());
     }
 
     /** 부모 STT 구간 전체 폴백은 M2(1:1) 행에만 허용한다. 구조화 프로젝트에서 rows.json이나 절 대응을 잃었으면 비워 둔다. */

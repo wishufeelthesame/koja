@@ -160,8 +160,14 @@ class ReviewViewTest {
 
     private static void mouse(Node cell, EventType<MouseEvent> type, boolean touch, MouseButton button) {
         Bounds b = cell.localToScene(cell.getBoundsInLocal());
+        mouse(cell, type, touch, button, b.getCenterX(), b.getCenterY());
+    }
+
+    /** 누른 채 끌면 마우스가 어디에 있든 이벤트는 누른 노드로 온다. x·y는 그때의 마우스 자리다. */
+    private static void mouse(
+            Node cell, EventType<MouseEvent> type, boolean touch, MouseButton button, double x, double y) {
         boolean down = type != MouseEvent.MOUSE_RELEASED;
-        Event.fireEvent(cell, new MouseEvent(type, b.getCenterX(), b.getCenterY(), 0, 0, button, 1,
+        Event.fireEvent(cell, new MouseEvent(type, x, y, 0, 0, button, 1,
                 false, false, false, false, down && button == MouseButton.PRIMARY, false,
                 down && button == MouseButton.SECONDARY, touch, false, true, null));
     }
@@ -493,6 +499,57 @@ class ReviewViewTest {
         }
     }
 
+    /** 누른 항목 위에서 떼야 고른 것이다. 끌어서 벗어났거나 떼기 전에 목록이 닫히면 취소다. */
+    @Test
+    void releasingAwayFromPressedItemCancels() throws Exception {
+        showWithSpeakers();
+        Row before = row(1);
+        for (int column : new int[] { KIND, SPEAKER }) {
+            for (String how : List.of("목록 밖", "끌기 이벤트 없이 목록 밖", "다른 항목", "떼기 전에 닫힘")) {
+                ListView<?> list = openList(1, column);
+                fx(() -> {
+                    ListCell<?> pressed = item(list, column == KIND ? 1 : 2);
+                    Bounds to = how.equals("다른 항목") ? item(list, 0).localToScene(item(list, 0).getBoundsInLocal())
+                            : list.localToScene(list.getBoundsInLocal());
+                    double x = to.getCenterX();
+                    double y = how.equals("다른 항목") ? to.getCenterY() : to.getMaxY() + 40;
+                    mouse(pressed, MouseEvent.MOUSE_PRESSED, false);
+                    if (how.equals("떼기 전에 닫힘")) {
+                        ((ComboBox<?>) cell(1, column).getGraphic()).hide();
+                        return null;
+                    }
+                    if (!how.startsWith("끌기 이벤트 없이")) {
+                        mouse(pressed, MouseEvent.MOUSE_DRAGGED, false, MouseButton.PRIMARY, x, y);
+                    }
+                    mouse(pressed, MouseEvent.MOUSE_RELEASED, false, MouseButton.PRIMARY, x, y);
+                    return null;
+                });
+                settle();
+                assertClosedUnchanged(before, 1, column);
+            }
+        }
+    }
+
+    /** 누르는 동안 손이 조금 흔들리거나, 벗어났다가 돌아와서 떼도 고른 것이다. */
+    @Test
+    void releasingOnPressedItemAfterMovingCommits() throws Exception {
+        showWithSpeakers();
+        for (double away : new double[] { 0, 500 }) {
+            int row = away == 0 ? 1 : 2;
+            ListView<?> list = openList(row, KIND);
+            fx(() -> {
+                ListCell<?> pressed = item(list, 1);
+                Bounds b = pressed.localToScene(pressed.getBoundsInLocal());
+                mouse(pressed, MouseEvent.MOUSE_PRESSED, false);
+                mouse(pressed, MouseEvent.MOUSE_DRAGGED, false, MouseButton.PRIMARY, b.getCenterX(), b.getCenterY() + away);
+                mouse(pressed, MouseEvent.MOUSE_RELEASED, false, MouseButton.PRIMARY, b.getCenterX() + 2, b.getCenterY() + 1);
+                return null;
+            });
+            settle();
+            assertEquals(RowKind.QUESTION_KO, row(row).kind());
+        }
+    }
+
     /** 확정한 직후 저장해도 고른 값이 들어간다. 저장은 commitActiveEdit·edited·markSaved 순서로 부른다. */
     @Test
     void savingRightAfterEnterIncludesChosenValue() throws Exception {
@@ -519,9 +576,19 @@ class ReviewViewTest {
             int row = touch ? 2 : 1;
             for (int column : new int[] { KIND, SPEAKER }) {
                 ListView<?> list = openList(row, column);
+                ListCell<?> last = fx(() -> {
+                    ListCell<?> found = item(list, column == KIND ? 1 : 2);
+                    mouse(found, MouseEvent.MOUSE_PRESSED, touch);
+                    return found;
+                });
+                // 실제 클릭은 누르기와 떼기 사이에 목록을 다시 그린다.
+                settle();
                 fx(() -> {
-                    ListCell<?> last = item(list, column == KIND ? 1 : 2);
-                    mouse(last, MouseEvent.MOUSE_PRESSED, touch);
+                    list.applyCss();
+                    list.layout();
+                    return null;
+                });
+                fx(() -> {
                     mouse(last, MouseEvent.MOUSE_RELEASED, touch);
                     return null;
                 });

@@ -1758,6 +1758,23 @@ class ReviewEditsTest {
         }
     }
 
+    /** 예전 버전의 병합 ID에는 뒤 행의 번호가 남지 않는다. 뒤 행이 나눈 행이었을 수 있으므로 구간 전문을 원문으로 보지 않는다. */
+    @Test
+    void changingOldMergedRowToQuestionJaKeepsItsOwnJapanese() {
+        Project base = oneRowProject(RowKind.LINE, "",
+                segment(1, "ja", "第一問", 1_000), segment(2, "ja", "第二問", 3_000, "第三問", 4_000));
+        Row rest = new Row("r2_2", RowKind.LINE, 4_000L, "S1", "셋째 질문", "第三問", List.of(2), List.of());
+        // r1과 r2_1을 예전 버전에서 병합한 행, 그 행을 지금 버전에서 다시 병합한 행.
+        for (String id : List.of("r1+m", "r1+m.r3")) {
+            Project old = with(base, List.of(
+                    new Row(id, RowKind.LINE, 1_000L, "S1", "첫째 질문 둘째 질문", "第一問 第二問", List.of(1, 2), List.of()), rest));
+            assertFalse(ReviewEdits.replacesJa(old, 0, RowKind.QUESTION_JA, null), id);
+            Row question = ReviewEdits.setRowKind(old, 0, RowKind.QUESTION_JA, null, true).rows().getFirst();
+            assertEquals("第一問 第二問", question.ja(), id);
+            assertEquals(List.of(Flag.TEXT_UNSURE), question.flags(), id);
+        }
+    }
+
     /** 시각·화자·한국어가 비어 있어도 일본어가 바뀌면 묻지 않고 바꾸지 않는다. */
     @Test
     void changingToQuestionJaNeverReplacesJapaneseSilently() {

@@ -32,7 +32,7 @@ final class RowOrigins {
     static final String RESTORED_UNIT_PREFIX = "ru";
     static final String RESTORED_SEGMENT_PREFIX = "rs";
     private static final Pattern RESTORED = Pattern.compile("(ru|rs)(\\d{1,9})");
-    private static final Pattern DIVIDED = Pattern.compile("[_~]\\d");
+    private static final Pattern MAYBE_PARTIAL = Pattern.compile("[_~]\\d|\\+");
     private static final Pattern PART = Pattern.compile("(.*?)((?:[_~]\\d+)*)", Pattern.DOTALL);
 
     /**
@@ -114,9 +114,12 @@ final class RowOrigins {
         return new Origin(ids.stream().map(units::get).toList(), known, known && exact, latest, earliest);
     }
 
-    /** 나눈 적이 있는 행인지. 나눈 행은 rows.json이 없으면 구간의 어디까지가 자기 것인지 알 수 없다. 예전 버전의 ID는 번호가 가운데에도 있다(`r1_2+m`). */
-    static boolean divided(Row row) {
-        return DIVIDED.matcher(String.valueOf(row.id())).find();
+    /**
+     * 구간의 일부만 들어 있을 수 있는 행인지. 그런 행은 rows.json이 없으면 구간의 어디까지가 자기 것인지 알 수 없다.
+     * 예전 버전이 병합한 ID(`+`)는 뒤 행의 번호를 남기지 않아, 나눈 행이 들었는지 알 수 없다.
+     */
+    static boolean maybePartial(Row row) {
+        return MAYBE_PARTIAL.matcher(String.valueOf(row.id())).find();
     }
 
     private List<Part> parts(Row row) {
