@@ -35,7 +35,7 @@ class PipelineDialogAlertTest {
         // LlamaServerClient는 메모리 부족이면 다른 예외로 감싼다. 감싸도 로그가 남아야 한다.
         for (IOException e : new IOException[] { failure, new OutOfMemoryException("메모리 부족", failure) }) {
             onFx(() -> {
-                DialogPane pane = PipelineDialog.stoppedAlert(false, e).getDialogPane();
+                DialogPane pane = PipelineDialog.stoppedAlert(false, e, false).getDialogPane();
                 double height = height(pane);
 
                 // 1080p 화면을 150% 배율로 쓰면 높이가 720이다.
@@ -56,8 +56,9 @@ class PipelineDialogAlertTest {
     @Test
     void showsNoDetailsWithoutServerLog() throws Exception {
         onFx(() -> {
-            assertNull(PipelineDialog.stoppedAlert(false, new IOException("디스크 오류")).getDialogPane().getExpandableContent());
-            assertEquals("취소했습니다", PipelineDialog.stoppedAlert(true, new InterruptedException()).getHeaderText());
+            assertNull(PipelineDialog.stoppedAlert(false, new IOException("디스크 오류"), false).getDialogPane()
+                    .getExpandableContent());
+            assertEquals("취소했습니다", PipelineDialog.stoppedAlert(true, new InterruptedException(), false).getHeaderText());
             return null;
         });
     }

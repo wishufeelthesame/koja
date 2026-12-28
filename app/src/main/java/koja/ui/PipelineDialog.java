@@ -113,6 +113,15 @@ final class PipelineDialog {
             redo = Set.of(Pipeline.ROWS);
             rebuildsRows = true;
             translate = true;
+        } else if (rowsCheck.state() == RowsFileState.TYPE_CHANGED && !rebuildsRows) {
+            // 이미 행을 다시 만들 차례면 아래 확인으로 충분하다. 그때도 지정한 유형으로 만든다.
+            if (hasSavedReviewState(project)
+                    && !confirm(owner, "바꾼 영상 유형으로 다시 만들기", typeChangedMessage(project, rowsCheck.detail()))) {
+                return;
+            }
+            redo = Set.of(Pipeline.ROWS);
+            rebuildsRows = true;
+            translate = true;
         } else if (hasSavedReviewState(project) && rebuildsRows && !confirm(owner, "행 다시 만들기",
                 "저장된 검수 내용(행 " + project.rows().size() + "개, 숨긴 구간 " + project.ignoredSegIds().size()
                         + "개)을 구조화·번역 결과로 새로 만듭니다. 계속할까요?")) {
@@ -144,6 +153,8 @@ final class PipelineDialog {
         // 모델·엔진 다운로드 필요 여부를 구조화·번역 둘 다 기준으로 판정한다(발언 0개·번역 대상 0행이면 LLM 미사용, D-074·D-080).
         boolean needLlmDownload = needsLlm(rebuildsRows, translate, stt, projectFile, project);
         Set<String> redoStages = redo;
+        // Pipeline은 STT·화자 구분을 새로 돌리지 않으면 있던 검수 내용을 번역까지 끝난 뒤에 바꾼다(D-118).
+        boolean keepsReview = rebuildsRows && !stt && !diar && hasSavedReviewState(project);
 
         Path modelsDir;
         Path enginesDir;
@@ -278,7 +289,7 @@ final class PipelineDialog {
                         (t.getMessage() == null ? t.toString() : t.getMessage())
                                 + "\n\n다른 창에서 저장한 내용을 보존하기 위해 처리 결과를 덮어쓰지 않았습니다. 최신 프로젝트를 다시 불러옵니다.");
             } else {
-                Alert alert = stoppedAlert(cancelled, t);
+                Alert alert = stoppedAlert(cancelled, t, keepsReview && reviewKept(projectFile, expectedStamp));
                 alert.initOwner(owner);
                 alert.showAndWait();
             }
@@ -291,8 +302,9 @@ final class PipelineDialog {
     }
 
     /** 서버 로그는 최대 100줄이라 본문에 넣으면 안내와 단추가 화면 밖으로 밀린다. 접어 둔 세부정보에 넣는다(D-117). */
-    static Alert stoppedAlert(boolean cancelled, Throwable t) {
-        Alert alert = new Alert(cancelled ? Alert.AlertType.INFORMATION : Alert.AlertType.ERROR, stoppedMessage(cancelled, t));
+    static Alert stoppedAlert(boolean cancelled, Throwable t, boolean keepsReview) {
+        Alert alert = new Alert(cancelled ? Alert.AlertType.INFORMATION : Alert.AlertType.ERROR,
+                stoppedMessage(cancelled, t, keepsReview));
         alert.setHeaderText(cancelled ? "취소했습니다" : "처리에 실패했습니다");
         List<String> logs = LocalServer.logsOf(t);
         if (!cancelled && !logs.isEmpty()) {
@@ -304,26 +316,49 @@ final class PipelineDialog {
     }
 
     /** 취소·실패 안내. 중간 저장은 실패해도 번역을 이어 가므로(D-108) 번역한 묶음이 모두 남았다고 말하지 않는다. */
-    static String stoppedMessage(boolean cancelled, Throwable t) {
+    static String stoppedMessage(boolean cancelled, Throwable t, boolean keepsReview) {
         return (cancelled ? "" : (t.getMessage() == null ? t.toString() : t.getMessage()) + "\n\n")
-                + "끝난 단계, 저장된 번역, 받은 모델은 남아 있습니다. 다시 실행하면 이어서 합니다(처리 → 전사·화자 구분·구조화·번역 실행)."
-                + " 저장하지 못한 번역은 그때 다시 번역합니다."
+                + (keepsReview
+                        ? "새로 만들던 행과 번역은 저장하지 않았고, 저장된 검수 내용은 그대로입니다. 받은 모델은 남아 있습니다."
+                                + " 다시 실행하면 구조화부터 다시 합니다(처리 → 전사·화자 구분·구조화·번역 실행)."
+                        : "끝난 단계, 저장된 번역, 받은 모델은 남아 있습니다. 다시 실행하면 이어서 합니다(처리 → 전사·화자 구분·구조화·번역 실행)."
+                                + " 저장하지 못한 번역은 그때 다시 번역합니다.")
                 + (cancelled ? "" : "\n오류가 " + ProjectFiles.STT + "·" + ProjectFiles.DIAR + "·"
                         + ProjectFiles.ROWS + "·" + ProjectFiles.TRANSLATION
                         + "의 형식·내용이 잘못됐다는 것이면 그 파일을 지우고 다시 실행하면 그 단계부터 다시 합니다."
                         + " 권한·잠금 오류면 지우지 말고 원인을 해결한 뒤 다시 실행하세요.");
     }
 
+    /** 새로 만들어지는 것과 남는 것은 {@link Pipeline}이 실제로 바꾸는 것과 같아야 한다(D-118). */
+    static String typeChangedMessage(Project project, String builtType) {
+        return "지금 행은 영상 유형 '" + builtType + "'에 맞춰 만들었는데, 지정한 유형은 '"
+                + ReviewCells.videoTypeLabel(project.videoType()) + "'입니다. 지정한 유형으로 구조화와 번역을 다시 할까요?\n\n"
+                + "새로 만드는 것: 행 " + project.rows().size() + "개, 숨긴 구간 " + project.ignoredSegIds().size()
+                + "개, 일본어 번역. 직접 고친 글·종류·화자 지정·확인 표시와 나누거나 병합한 행이 사라집니다.\n"
+                + "그대로 두는 것: 음성 인식·화자 구분 결과, 화자 이름, 영상 정보.\n\n"
+                + "번역까지 끝나야 바뀝니다. 도중에 취소하거나 실패하면 지금 검수 내용이 남습니다.\n"
+                + "지금 행을 계속 쓰려면 취소한 뒤 영상 유형을 되돌리고 저장하세요.";
+    }
+
+    /** 저장된 검수 내용이 처리 전 그대로인지. 새 결과를 저장한 뒤 엔진을 내리다 실패할 수도 있어 디스크를 본다(D-118). */
+    static boolean reviewKept(Path projectFile, String stampBefore) {
+        try {
+            return KojaApp.loadProject(projectFile).sha256().equals(stampBefore);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     static boolean hasSavedReviewState(Project project) {
         return !project.rows().isEmpty() || !project.ignoredSegIds().isEmpty();
     }
 
-    enum RowsFileState { OK, CORRUPT, MISMATCH, ACCESS_ERROR }
+    enum RowsFileState { OK, CORRUPT, MISMATCH, TYPE_CHANGED, ACCESS_ERROR }
 
     record RowsFileCheck(RowsFileState state, String detail) {}
 
     /**
-     * 완료 표시가 있는 구조화 rows.json의 상태를 판별한다.
+     * 완료 표시가 있는 구조화 rows.json의 상태를 판별한다. TYPE_CHANGED의 detail은 rows.json을 만든 유형의 이름이다(D-118).
      * 파일 접근 오류(권한·잠금)는 손상과 구분해 파일을 삭제하지 않고 오류로 알린다.
      */
     static RowsFileCheck inspectRowsFile(Path projectFile, Project project) {
@@ -331,7 +366,7 @@ final class PipelineDialog {
         if (stage == null || !stage.done() || "segment-1to1".equals(stage.engine())) {
             return new RowsFileCheck(RowsFileState.OK, null);
         }
-        Path rowsFile = projectFile.toAbsolutePath().resolveSibling(ProjectFiles.ROWS);
+        Path rowsFile = ProjectFiles.rows(projectFile, project);
         if (!Files.isRegularFile(rowsFile)) {
             return new RowsFileCheck(RowsFileState.OK, null);
         }
@@ -345,6 +380,10 @@ final class PipelineDialog {
         }
         if (!ReviewEdits.isConsistentWithProject(project, stage.engine(), loaded)) {
             return new RowsFileCheck(RowsFileState.MISMATCH, "엔진 또는 구간 불일치");
+        }
+        // project.json의 유형은 사용자가 지정했을 때만 있다. 자동 판별한 유형은 rows.json에만 있다.
+        if (project.videoType() != null && project.videoType() != loaded.videoType()) {
+            return new RowsFileCheck(RowsFileState.TYPE_CHANGED, ReviewCells.videoTypeLabel(loaded.videoType()));
         }
         return new RowsFileCheck(RowsFileState.OK, null);
     }

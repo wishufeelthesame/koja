@@ -5,11 +5,13 @@ import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.DoubleConsumer;
@@ -35,6 +37,7 @@ import koja.runtime.ProjectLock;
  * 행은 STT나 화자 구분을 새로 돌렸거나 stages.rows가 없을 때만 다시 만든다. 그 밖에는 사람이 고친 행을 그대로 둔다.
  * 번역 LLM을 주면 행 뒤에 7단계 번역(translation.json, D-080·D-081)으로 ja가 빈 한국어 행을 채운다. 행을 다시 만들면 번역도 다시 한다.
  * 번역은 묶음마다 project.json에 저장하므로 도중에 멈춰도 다음 실행은 남은 행만 묻는다(D-108).
+ * 있던 검수 내용을 새 행으로 바꿀 때는 번역까지 끝난 뒤 한 번에 저장한다. 도중에 멈추면 옛 내용이 그대로 남는다(D-118).
  */
 public final class Pipeline {
     public static final String STT = "stt";
@@ -149,6 +152,7 @@ public final class Pipeline {
         Path diarFile = dir.resolve(ProjectFiles.DIAR);
         ProjectSession session = ProjectSession.load(projectFile, expectedStamp);
         Project project = session.project();
+        Path oldRows = ProjectFiles.rows(projectFile, project);
 
         SttResult sttResult;
         boolean newStt = !done(project, STT, sttFile);
@@ -197,13 +201,17 @@ public final class Pipeline {
         checkInterrupt();
         try (LlmSession structuring = new LlmSession(llm)) {
             if (newDiar || redo.contains(ROWS) || !rowsDone(project, projectFile)) {
+                // 번역까지 끝나기 전에 멈추면 검수 내용이 남아야 한다. STT·화자 구분을 새로 돌렸으면 행은 이미 비었다.
+                if (!project.rows().isEmpty() || !project.ignoredSegIds().isEmpty()) {
+                    session.hold();
+                }
                 // 옛 번역 완료 표시가 새 행을 가리키지 않게 행을 만들기 전에 지운다.
                 if (project.stages() != null && project.stages().containsKey(TRANSLATE)) {
                     project = withoutStages(project, TRANSLATE);
                     session.save(project);
                 }
                 project = llm == null ? withRows(withStage(project, ROWS, ROWS_ENGINE))
-                        : structure(project, session, diarResult, structuring, dir.resolve(ProjectFiles.ROWS), listener);
+                        : structure(project, session, diarResult, structuring, listener);
             }
             if (translator != null && (redo.contains(TRANSLATE)
                     || !done(project, TRANSLATE, dir.resolve(ProjectFiles.TRANSLATION)))) {
@@ -220,9 +228,18 @@ public final class Pipeline {
                     }
                 }
             }
-        }
-        if (!project.equals(session.project())) {
-            session.save(project);
+            // 엔진을 내리는 데 실패해도 끝난 결과는 남도록 닫기 전에 쓴다.
+            if (!project.equals(session.project())) {
+                session.save(project);
+            }
+            session.commit();
+            if (!oldRows.equals(ProjectFiles.rows(projectFile, project))) {
+                try {
+                    Files.deleteIfExists(oldRows);
+                } catch (IOException ignored) {
+                    // 이제 아무도 가리키지 않는 파일이라 남아도 된다.
+                }
+            }
         }
         return project;
     }
@@ -303,6 +320,8 @@ public final class Pipeline {
         private final Path file;
         private String stamp;
         private Project current;
+        /** hold() 뒤에 미뤄 둔 단계 파일 쓰기. null이면 바로 쓴다. */
+        private List<IoAction> held;
 
         private ProjectSession(Path file, ProjectStore.Loaded loaded) {
             this.file = file;
@@ -325,9 +344,33 @@ public final class Pipeline {
             return current;
         }
 
+        /** 이 뒤의 저장은 commit()까지 디스크에 쓰지 않는다. 다른 창이 저장했는지는 그대로 본다(D-118). */
+        void hold() {
+            held = new ArrayList<>();
+        }
+
+        /** 단계 파일을 먼저 쓰고 project.json을 마지막에 바꾼다. 그 전에 멈추면 옛 project.json이 옛 구조화 결과를 그대로 가리킨다. */
+        void commit() throws IOException, InterruptedException {
+            if (held == null) {
+                return;
+            }
+            try (ProjectLock ignored = ProjectLock.acquire(file)) {
+                ProjectStore.verifyUnchanged(file, stamp);
+                for (IoAction write : held) {
+                    write.run();
+                }
+                stamp = ProjectStore.saveIfUnchanged(current, file, stamp);
+            }
+            held = null;
+        }
+
         void save(Project next) throws IOException, InterruptedException {
             try (ProjectLock ignored = ProjectLock.acquire(file)) {
-                stamp = ProjectStore.saveIfUnchanged(next, file, stamp);
+                if (held == null) {
+                    stamp = ProjectStore.saveIfUnchanged(next, file, stamp);
+                } else {
+                    ProjectStore.verifyUnchanged(file, stamp);
+                }
                 current = next;
             }
         }
@@ -335,8 +378,12 @@ public final class Pipeline {
         void saveWithStageFile(Project next, IoAction writeStageFile) throws IOException, InterruptedException {
             try (ProjectLock ignored = ProjectLock.acquire(file)) {
                 ProjectStore.verifyUnchanged(file, stamp);
-                writeStageFile.run();
-                stamp = ProjectStore.saveIfUnchanged(next, file, stamp);
+                if (held == null) {
+                    writeStageFile.run();
+                    stamp = ProjectStore.saveIfUnchanged(next, file, stamp);
+                } else {
+                    held.add(writeStageFile);
+                }
                 current = next;
             }
         }
@@ -368,9 +415,9 @@ public final class Pipeline {
         }
     }
 
-    /** 5단계: 단위 분할(D-054) → LLM 구조화 → rows.json → project.json 행·무시 목록 투영(D-073). */
+    /** 5단계: 단위 분할(D-054) → LLM 구조화 → 새 rows 파일 → project.json 행·무시 목록 투영(D-073). */
     private static Project structure(Project p, ProjectSession session, DiarResult diar,
-            LlmSession llm, Path rowsFile, Listener listener) throws IOException, InterruptedException {
+            LlmSession llm, Listener listener) throws IOException, InterruptedException {
         checkInterrupt();
         Map<String, String> ids = SpeakerMatching.speakerIds(diar.turns());
         List<Turn> turns = diar.turns().stream().map(t -> new Turn(t.startMs(), t.endMs(), ids.get(t.speaker()))).toList();
@@ -384,17 +431,13 @@ public final class Pipeline {
             rows = Structurer.run(llm.get(), units, p.videoType(), progress(listener, ROWS)).rows();
         }
         checkInterrupt();
-        // 새 rows.json을 쓰기 전에 옛 완료 표시를 지워 둔다. 저장 사이에 멈추면 옛 행이 새 단계 파일을 가리킨 채 완료로 남는다(D-071).
-        if (p.stages() != null && p.stages().containsKey(ROWS)) {
-            p = withoutStages(p, ROWS);
-            session.save(p);
-        }
         StructuredRows.Projection out = StructuredRows.project(rows.rows(), rows.ignoredUnitIds(), rows.units(), p.speakers());
-        Project q = withStage(p, ROWS, rows.engine());
+        // 있는 파일을 덮지 않고 새 이름으로 쓴다. 보이는 행이 같아도 project.json이 달라져 옛 화면의 저장도 막힌다(D-118).
+        Project q = withStage(p, ROWS, new Project.Stage(rows.engine(), true, UUID.randomUUID()));
         // 자동 판별 유형은 rows.json에만 둔다. project.json videoType은 사용자가 지정한 값이라 다음 실행에서도 고정한다.
         Project structured = new Project(q.version(), q.source(), q.meta(), q.videoType(), q.speakers(), q.sttSegments(),
                 out.rows(), out.ignoredSegIds(), q.glossary(), q.stages());
-        session.saveWithStageFile(structured, () -> StageStore.saveRows(rows, rowsFile));
+        session.saveWithStageFile(structured, () -> StageStore.saveRows(rows, ProjectFiles.rows(session.file, structured)));
         return structured;
     }
 
@@ -443,7 +486,7 @@ public final class Pipeline {
     private static boolean rowsDone(Project p, Path projectFile) {
         Project.Stage s = p.stages() == null ? null : p.stages().get(ROWS);
         Path file = s == null || ROWS_ENGINE.equals(s.engine()) ? projectFile
-                : projectFile.toAbsolutePath().resolveSibling(ProjectFiles.ROWS);
+                : ProjectFiles.rows(projectFile, p);
         return done(p, ROWS, file);
     }
 
@@ -490,8 +533,12 @@ public final class Pipeline {
     }
 
     private static Project withStage(Project p, String stage, String engine) {
+        return withStage(p, stage, new Project.Stage(engine, true));
+    }
+
+    private static Project withStage(Project p, String stage, Project.Stage done) {
         Map<String, Project.Stage> stages = new LinkedHashMap<>(p.stages() == null ? Map.of() : p.stages());
-        stages.put(stage, new Project.Stage(engine, true));
+        stages.put(stage, done);
         return new Project(p.version(), p.source(), p.meta(), p.videoType(), p.speakers(), p.sttSegments(), p.rows(),
                 p.ignoredSegIds(), p.glossary(), Map.copyOf(stages));
     }

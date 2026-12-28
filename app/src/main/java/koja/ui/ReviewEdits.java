@@ -145,7 +145,7 @@ final class ReviewEdits {
         if (stage == null || !stage.done() || "segment-1to1".equals(stage.engine())) {
             return new RowsLoadResult(null, null);
         }
-        Path rowsFile = projectFile.toAbsolutePath().resolveSibling(ProjectFiles.ROWS);
+        Path rowsFile = ProjectFiles.rows(projectFile, project);
         if (!Files.isRegularFile(rowsFile)) {
             return new RowsLoadResult(null, null);
         }

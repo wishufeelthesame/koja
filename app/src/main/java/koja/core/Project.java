@@ -2,6 +2,7 @@ package koja.core;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /** project.json 한 개의 내용. 필드 구조는 docs/설계.md 5장. */
 public record Project(
@@ -75,5 +76,10 @@ public record Project(
 
     public enum Flag { SPEAKER_UNSURE, TEXT_UNSURE }
 
-    public record Stage(String engine, boolean done) {}
+    /** run은 구조화(rows)만 쓰는 실행 ID로, 이 행을 만든 단계 파일을 가리킨다({@link ProjectFiles#rows}). 옛 파일에는 없다(D-118). */
+    public record Stage(String engine, boolean done, UUID run) {
+        public Stage(String engine, boolean done) {
+            this(engine, done, null);
+        }
+    }
 }

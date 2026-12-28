@@ -13,10 +13,18 @@ public final class ProjectFiles {
     /** 단계 결과 파일(설계 5장). */
     public static final String STT = "stt.json";
     public static final String DIAR = "diar.json";
+    /** 실행 ID가 없는 옛 프로젝트의 구조화 결과. 위치는 {@link #rows}로 찾는다. */
     public static final String ROWS = "rows.json";
     public static final String TRANSLATION = "translation.json";
 
     private ProjectFiles() {}
+
+    /** 이 project.json의 행을 만든 구조화 결과. 구조화할 때마다 새 파일이라 행과 짝이 어긋나지 않는다(D-118). */
+    public static Path rows(Path projectFile, Project project) {
+        Project.Stage stage = project.stages() == null ? null : project.stages().get("rows");
+        return projectFile.toAbsolutePath().resolveSibling(
+                stage == null || stage.run() == null ? ROWS : "rows-" + stage.run() + ".json");
+    }
 
     /** 검수 화면에서 재생할 영상. 프록시가 있으면 프록시, 없으면 원본(상대 경로는 프로젝트 폴더 기준). */
     public static Path playbackVideo(Path projectFile, Project project) {

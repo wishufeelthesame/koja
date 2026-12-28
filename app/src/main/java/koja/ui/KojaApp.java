@@ -177,7 +177,8 @@ public final class KojaApp extends Application {
             return;
         }
         // 파이프라인은 디스크의 project.json을 읽어 고친다. 저장 안 한 편집은 덮인다.
-        if (!confirmDiscard()) {
+        if (!confirmDiscard("저장하지 않은 변경을 버리고 처리할까요?\n"
+                + "처리는 저장된 내용으로 합니다. 방금 바꾼 영상 유형 등을 반영하려면 취소하고 저장한 뒤 다시 실행하세요.")) {
             return;
         }
         process(review.file());
@@ -318,12 +319,15 @@ public final class KojaApp extends Application {
 
     /** 저장 안 한 편집이 있으면 버려도 되는지 묻는다. */
     private boolean confirmDiscard() {
+        return confirmDiscard("저장하지 않은 변경을 버릴까요?");
+    }
+
+    private boolean confirmDiscard(String question) {
         review.commitActiveEdit();
         if (!review.dirty()) {
             return true;
         }
-        Alert alert = new Alert(Alert.AlertType.CONFIRMATION, "저장하지 않은 변경을 버릴까요?",
-                ButtonType.OK, ButtonType.CANCEL);
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION, question, ButtonType.OK, ButtonType.CANCEL);
         alert.initOwner(stage);
         return alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
     }
