@@ -207,9 +207,126 @@ class PipelineDialogTest {
     }
 
     @Test
+    void asksToRebuildOnlyWhenChosenVideoTypeDiffersFromRowsJson() throws Exception {
+        Path projectFile = tmp.resolve(ProjectFiles.PROJECT);
+        String engine = "llama-server/gemma-4-e4b";
+        for (Project.VideoType built : Project.VideoType.values()) {
+            StageStore.saveRows(new RowsResult(StageStore.CURRENT_VERSION, engine, built, Map.of(), List.of(), List.of(),
+                    List.of()), tmp.resolve(ProjectFiles.ROWS));
+
+            // 유형을 지정한 적이 없으면(자동 판별) 무엇으로 판별했든 묻지 않는다.
+            assertEquals(PipelineDialog.RowsFileState.OK,
+                    PipelineDialog.inspectRowsFile(projectFile, structuredAs(null, engine)).state());
+            for (Project.VideoType chosen : Project.VideoType.values()) {
+                PipelineDialog.RowsFileCheck check = PipelineDialog.inspectRowsFile(projectFile, structuredAs(chosen, engine));
+                assertEquals(chosen == built ? PipelineDialog.RowsFileState.OK : PipelineDialog.RowsFileState.TYPE_CHANGED,
+                        check.state(), built + " → " + chosen);
+                assertEquals(chosen == built ? null : ReviewCells.videoTypeLabel(built), check.detail());
+            }
+        }
+        // 다른 결과의 rows.json이면 유형을 비교하지 않고 전처럼 불일치로 알린다.
+        assertEquals(PipelineDialog.RowsFileState.MISMATCH, PipelineDialog.inspectRowsFile(projectFile,
+                structuredAs(Project.VideoType.FREE, "llama-server/gemma-4-26b-a4b")).state());
+    }
+
+    /** 처리 완료 → 유형 변경·저장 → 다시 처리(취소) → 다시 처리(완료). */
+    @Test
+    void keepsAskingUntilRowsAreRebuiltWithChosenVideoType() throws Exception {
+        Path projectFile = tmp.resolve("유형 변경").resolve(ProjectFiles.PROJECT);
+        ProjectStore.save(new Project(Project.CURRENT_VERSION, new Project.Source("a.mp4", 5_000),
+                new Project.Meta("제목", "", List.of()), null, List.of(), List.of(), List.of(), List.of(), null,
+                Map.of("import", new Project.Stage("ffmpeg", true))), projectFile);
+        SttResult stt = new SttResult(1, "fake-stt", List.of(new SttSegment(1, 0, 1_000, "스파이크 설치", "ko", null)));
+        DiarResult diar = new DiarResult(1, "fake-diar", List.of(new Turn(0, 1_000, "A")));
+        boolean[] cancelOnTranslate = { false };
+        Pipeline.Opener<LlmClient> llm = () -> new LlmClient() {
+            public String name() { return "fake-llm"; }
+            public Response complete(Request request) throws InterruptedException {
+                String schema = request.jsonSchema();
+                if (schema.contains("\"ja\"") && cancelOnTranslate[0]) {
+                    throw new InterruptedException("취소");
+                }
+                return new Response(schema.contains("\"ja\"") ? "{\"items\":[{\"id\":\"r1\",\"ja\":\"スパイク設置\"}]}"
+                        : schema.contains("\"videoType\"")
+                                ? "{\"videoType\":\"FREE\",\"speakers\":[{\"id\":\"S1\",\"role\":\"INTERVIEWEE\"}]}"
+                                : "{\"items\":[{\"id\":1,\"action\":\"LINE\",\"newRow\":true,\"flags\":[]}]}", null, "stop");
+            }
+            public void close() {}
+        };
+        PipelineDialog.executePipeline(projectFile, () -> new Transcriber() {
+            public String name() { return "fake-stt"; }
+            public SttResult transcribe(Path audio, DoubleConsumer progress) { return stt; }
+            public void close() {}
+        }, () -> new Diarizer() {
+            public String name() { return "fake-diar"; }
+            public DiarResult diarize(Path audio, DoubleConsumer progress) { return diar; }
+            public void close() {}
+        }, llm, null, null, (s, f) -> {});
+        ProjectStore.Loaded auto = KojaApp.loadProject(projectFile);
+        assertEquals(PipelineDialog.RowsFileState.OK,
+                PipelineDialog.inspectRowsFile(projectFile, auto.project()).state());
+
+        Project edited = ReviewEdits.setVideoType(ReviewEdits.setRowJa(auto.project(), 0, "人が直した訳"),
+                Project.VideoType.INTERVIEW_KO);
+        String approved = KojaApp.saveReview(edited, projectFile, auto.sha256());
+        assertEquals(PipelineDialog.RowsFileState.TYPE_CHANGED,
+                PipelineDialog.inspectRowsFile(projectFile, edited).state());
+
+        cancelOnTranslate[0] = true;
+        assertThrows(InterruptedException.class, () -> rebuild(projectFile, llm, approved));
+        ProjectStore.Loaded afterCancel = KojaApp.loadProject(projectFile);
+        assertEquals(edited, afterCancel.project());
+        assertEquals(PipelineDialog.RowsFileState.TYPE_CHANGED,
+                PipelineDialog.inspectRowsFile(projectFile, afterCancel.project()).state());
+
+        cancelOnTranslate[0] = false;
+        Project done = rebuild(projectFile, llm, afterCancel.sha256());
+        assertEquals("スパイク設置", done.rows().getFirst().ja());
+        assertEquals(edited.meta(), done.meta());
+        assertEquals(PipelineDialog.RowsFileState.OK, PipelineDialog.inspectRowsFile(projectFile, done).state());
+    }
+
+    private static Project rebuild(Path projectFile, Pipeline.Opener<LlmClient> llm, String approved)
+            throws IOException, InterruptedException {
+        return PipelineDialog.executePipeline(projectFile,
+                () -> { throw new AssertionError("STT를 다시 돌리면 안 된다"); },
+                () -> { throw new AssertionError("화자 구분을 다시 돌리면 안 된다"); },
+                llm, null, null, approved, Set.of(Pipeline.ROWS), (s, f) -> {});
+    }
+
+    private static Project structuredAs(Project.VideoType chosen, String engine) {
+        return new Project(Project.CURRENT_VERSION, new Project.Source("a.mp4", 1_000),
+                new Project.Meta("t", "", List.of()), chosen, List.of(), List.of(), List.of(), List.of(1, 2), null,
+                Map.of(Pipeline.ROWS, new Project.Stage(engine, true)));
+    }
+
+    @Test
+    void typeChangedMessageSaysWhatIsRebuiltAndWhatStays() {
+        String message = PipelineDialog.typeChangedMessage(structuredAs(Project.VideoType.FREE, "fake-llm"), "혼합");
+
+        assertTrue(message.contains("'혼합'") && message.contains("'자유 발언'"), message);
+        String rebuilt = message.lines().filter(l -> l.startsWith("새로 만드는 것")).findFirst().orElseThrow();
+        assertTrue(rebuilt.contains("행 0개, 숨긴 구간 2개, 일본어 번역"), message);
+        String kept = message.lines().filter(l -> l.startsWith("그대로 두는 것")).findFirst().orElseThrow();
+        assertTrue(kept.contains("음성 인식·화자 구분 결과, 화자 이름, 영상 정보"), message);
+    }
+
+    @Test
+    void stoppedMessageSaysReviewIsUntouchedWhenRowsWereBeingReplaced() {
+        for (boolean cancelled : new boolean[] { true, false }) {
+            String message = PipelineDialog.stoppedMessage(cancelled, new IOException("디스크 오류"), true);
+
+            assertTrue(message.contains("검수 내용은 그대로"), message);
+            // 구조화가 끝났어도 저장하지 않으므로 이어서 한다고 말하면 안 된다.
+            assertFalse(message.contains("끝난 단계") || message.contains("이어서"), message);
+            assertEquals(!cancelled, message.startsWith("디스크 오류"));
+        }
+    }
+
+    @Test
     void stoppedMessagePromisesOnlySavedTranslations() {
         for (boolean cancelled : new boolean[] { true, false }) {
-            String message = PipelineDialog.stoppedMessage(cancelled, new IOException("디스크 오류"));
+            String message = PipelineDialog.stoppedMessage(cancelled, new IOException("디스크 오류"), false);
 
             // 중간 저장이 실패한 채 멈추면 번역한 묶음도 남지 않는다.
             assertFalse(message.contains("이미 번역한 묶음"), message);

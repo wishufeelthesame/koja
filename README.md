@@ -86,7 +86,7 @@ JavaFX 앱
    xattr -dr com.apple.quarantine /Applications/koja.app
    ```
 
-가져오기가 끝나면 바로 전사·화자 구분·구조화·번역을 돌린다. 처음 한 번은 로컬 모델 5개(기본 약 6.6GB: whisper large-v3-turbo·Silero VAD·pyannote 분할·CAM++ 약 1.7GB + 구조화·번역 LLM Gemma 4 E4B 약 5.0GB, 설정에서 26B 선택 가능)와 윈도우 엔진(whisper·cuda·llama 약 1.09GB)을 받을지 묻고 데이터 폴더의 `models/`·`engines/`에 받는다. 취소하거나 실패하면 **처리 → 전사·화자 구분·구조화·번역 실행**(Ctrl/Cmd+R)으로 끝난 단계 다음부터 이어 한다. 번역은 묶음마다 저장해 저장된 행은 남고, 나머지만 이어 번역한다. 모두 끝난 뒤 같은 메뉴를 누르면 일본어가 빈 행만 다시 번역할 수 있다. 로컬 LLM 모델과 게임 용어집은 **파일 → 설정…**(Ctrl/Cmd+,)에서 바꾼다. 개발 중 `whisper-server`·`llama-server`는 번들, `KOJA_WHISPER_SERVER`·`KOJA_LLAMA_SERVER`, 받아 둔 `engines/`, `PATH` 순서로 찾는다.
+가져오기가 끝나면 바로 전사·화자 구분·구조화·번역을 돌린다. 처음 한 번은 로컬 모델 5개(기본 약 6.6GB: whisper large-v3-turbo·Silero VAD·pyannote 분할·CAM++ 약 1.7GB + 구조화·번역 LLM Gemma 4 E4B 약 5.0GB, 설정에서 26B 선택 가능)와 윈도우 엔진(whisper·cuda·llama 약 1.09GB)을 받을지 묻고 데이터 폴더의 `models/`·`engines/`에 받는다. 취소하거나 실패하면 **처리 → 전사·화자 구분·구조화·번역 실행**(Ctrl/Cmd+R)으로 끝난 단계 다음부터 이어 한다. 번역은 묶음마다 저장해 저장된 행은 남고, 나머지만 이어 번역한다. 모두 끝난 뒤 같은 메뉴를 누르면 일본어가 빈 행만 다시 번역할 수 있다. 영상 유형이 잘못 판별됐으면 검수 화면에서 바꾸고 저장한 뒤 같은 메뉴를 누른다. 검수 내용이 새로 만들어진다고 확인받은 뒤 행과 번역을 다시 만든다. 로컬 LLM 모델과 게임 용어집은 **파일 → 설정…**(Ctrl/Cmd+,)에서 바꾼다. 개발 중 `whisper-server`·`llama-server`는 번들, `KOJA_WHISPER_SERVER`·`KOJA_LLAMA_SERVER`, 받아 둔 `engines/`, `PATH` 순서로 찾는다.
 
 가져오기에는 ffmpeg가 필요하다. 개발 중에는 `PATH`의 `ffmpeg`를 쓰고, 다른 것을 쓰려면 환경 변수 `KOJA_FFMPEG`에 경로를 준다. 설치판에는 LGPL 빌드가 들어 있다(D-037·D-042). 오디오 트랙이 둘 이상인 영상은 첫 트랙만 쓰고, 가져온 뒤 알린다. 덜 복사된 영상은 읽은 데까지만 처리한다. MP4·MOV·MKV·WebM에서 ffmpeg가 끊김을 감지하면 가져온 뒤 경고하고, 감지하지 못하는 경우도 있다. 맥 설치판에서 AV1 영상을 검수 화면에 띄우려면 AV1 하드웨어 디코더가 있는 맥이 필요하다(D-116).
 

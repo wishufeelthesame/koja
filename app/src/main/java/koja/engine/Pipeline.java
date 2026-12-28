@@ -5,6 +5,7 @@ import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,6 +36,7 @@ import koja.runtime.ProjectLock;
  * 행은 STT나 화자 구분을 새로 돌렸거나 stages.rows가 없을 때만 다시 만든다. 그 밖에는 사람이 고친 행을 그대로 둔다.
  * 번역 LLM을 주면 행 뒤에 7단계 번역(translation.json, D-080·D-081)으로 ja가 빈 한국어 행을 채운다. 행을 다시 만들면 번역도 다시 한다.
  * 번역은 묶음마다 project.json에 저장하므로 도중에 멈춰도 다음 실행은 남은 행만 묻는다(D-108).
+ * 있던 검수 내용을 새 행으로 바꿀 때는 번역까지 끝난 뒤 한 번에 저장한다. 도중에 멈추면 옛 내용이 그대로 남는다(D-118).
  */
 public final class Pipeline {
     public static final String STT = "stt";
@@ -197,6 +199,10 @@ public final class Pipeline {
         checkInterrupt();
         try (LlmSession structuring = new LlmSession(llm)) {
             if (newDiar || redo.contains(ROWS) || !rowsDone(project, projectFile)) {
+                // 번역까지 끝나기 전에 멈추면 검수 내용이 남아야 한다. STT·화자 구분을 새로 돌렸으면 행은 이미 비었다.
+                if (!project.rows().isEmpty() || !project.ignoredSegIds().isEmpty()) {
+                    session.hold();
+                }
                 // 옛 번역 완료 표시가 새 행을 가리키지 않게 행을 만들기 전에 지운다.
                 if (project.stages() != null && project.stages().containsKey(TRANSLATE)) {
                     project = withoutStages(project, TRANSLATE);
@@ -220,9 +226,11 @@ public final class Pipeline {
                     }
                 }
             }
-        }
-        if (!project.equals(session.project())) {
-            session.save(project);
+            // 엔진을 내리는 데 실패해도 끝난 결과는 남도록 닫기 전에 쓴다.
+            if (!project.equals(session.project())) {
+                session.save(project);
+            }
+            session.commit();
         }
         return project;
     }
@@ -303,6 +311,9 @@ public final class Pipeline {
         private final Path file;
         private String stamp;
         private Project current;
+        /** hold() 뒤에 미뤄 둔 단계 파일 쓰기. null이면 바로 쓴다. */
+        private List<IoAction> held;
+        private Project onDisk;
 
         private ProjectSession(Path file, ProjectStore.Loaded loaded) {
             this.file = file;
@@ -325,9 +336,34 @@ public final class Pipeline {
             return current;
         }
 
+        /** 이 뒤의 저장은 commit()까지 디스크에 쓰지 않는다. 다른 창이 저장했는지는 그대로 본다(D-118). */
+        void hold() {
+            held = new ArrayList<>();
+            onDisk = current;
+        }
+
+        /** 미뤄 둔 저장을 한 번에 쓴다. 쓰다가 멈추면 옛 행이 남고, 완료 표시가 없어 다음 실행이 다시 만들지 묻는다. */
+        void commit() throws IOException, InterruptedException {
+            if (held == null) {
+                return;
+            }
+            try (ProjectLock ignored = ProjectLock.acquire(file)) {
+                stamp = ProjectStore.saveIfUnchanged(withoutStages(onDisk, ROWS, TRANSLATE), file, stamp);
+                for (IoAction write : held) {
+                    write.run();
+                }
+                stamp = ProjectStore.saveIfUnchanged(current, file, stamp);
+            }
+            held = null;
+        }
+
         void save(Project next) throws IOException, InterruptedException {
             try (ProjectLock ignored = ProjectLock.acquire(file)) {
-                stamp = ProjectStore.saveIfUnchanged(next, file, stamp);
+                if (held == null) {
+                    stamp = ProjectStore.saveIfUnchanged(next, file, stamp);
+                } else {
+                    ProjectStore.verifyUnchanged(file, stamp);
+                }
                 current = next;
             }
         }
@@ -335,8 +371,12 @@ public final class Pipeline {
         void saveWithStageFile(Project next, IoAction writeStageFile) throws IOException, InterruptedException {
             try (ProjectLock ignored = ProjectLock.acquire(file)) {
                 ProjectStore.verifyUnchanged(file, stamp);
-                writeStageFile.run();
-                stamp = ProjectStore.saveIfUnchanged(next, file, stamp);
+                if (held == null) {
+                    writeStageFile.run();
+                    stamp = ProjectStore.saveIfUnchanged(next, file, stamp);
+                } else {
+                    held.add(writeStageFile);
+                }
                 current = next;
             }
         }

@@ -977,6 +977,119 @@ class PipelineTest {
         assertEquals(List.of("訳r1", "訳r2"), ja(p));
     }
 
+    /** 번역까지 끝내고 사람이 검수한 프로젝트에서 자동 판별(INTERVIEW_JA)과 다른 유형을 지정해 저장한다. */
+    Path reviewedWithOtherVideoType() throws Exception {
+        Path file = newProject(List.of());
+        Pipeline.Opener<LlmClient> shared = this::fakeSharedLlm;
+        Project p = Pipeline.run(file, FakeStt::new, FakeDiar::new, shared, shared, null, (s, f) -> {});
+        assertEquals(List.of(3), p.ignoredSegIds());
+        List<Project.Row> rows = new ArrayList<>(p.rows());
+        rows.set(0, withJa(rows.get(0), "人が直した訳"));
+        ProjectStore.save(new Project(p.version(), p.source(), p.meta(), Project.VideoType.FREE,
+                List.of(new Speaker("S1", "선수A", true), p.speakers().get(1), new Speaker("S9", "코치B", true)),
+                p.sttSegments(), rows, p.ignoredSegIds(), p.glossary(), p.stages()), file);
+        log.clear();
+        return file;
+    }
+
+    /** project.json과 단계 파일의 글자 그대로. 하나라도 바뀌면 달라진다. */
+    static List<String> projectFiles(Path file) throws IOException {
+        List<String> out = new ArrayList<>();
+        for (String name : List.of(ProjectFiles.PROJECT, ProjectFiles.STT, ProjectFiles.DIAR, ProjectFiles.ROWS,
+                ProjectFiles.TRANSLATION)) {
+            out.add(Files.readString(file.resolveSibling(name), StandardCharsets.UTF_8));
+        }
+        return out;
+    }
+
+    /** 구조화·번역에 답하되 번역 요청 직전에 before를 부른다. */
+    Pipeline.Opener<LlmClient> sharedLlm(BeforeRequest before) {
+        return () -> {
+            LlmClient base = fakeSharedLlm();
+            return new LlmClient() {
+                public String name() { return base.name(); }
+                public Response complete(Request request) throws IOException, InterruptedException {
+                    if (request.jsonSchema().contains("\"ja\"")) {
+                        before.run(1);
+                    }
+                    return base.complete(request);
+                }
+                public void close() throws IOException { base.close(); }
+            };
+        };
+    }
+
+    Project redoRows(Path file, Pipeline.Opener<LlmClient> llm) throws IOException, InterruptedException {
+        return Pipeline.run(file, NO_STT, NO_DIAR, llm, llm, null, null, null, Set.of(Pipeline.ROWS), (s, f) -> {});
+    }
+
+    @Test
+    void redoRowsKeepsReviewWhereverItStops() throws Exception {
+        Path file = reviewedWithOtherVideoType();
+        List<String> before = projectFiles(file);
+
+        assertThrows(IOException.class, () -> redoRows(file, () -> { throw new IOException("서버 시작 실패"); }));
+        assertEquals(before, projectFiles(file));
+
+        // 구조화는 끝났고 번역 도중에 취소하거나 실패한다.
+        assertThrows(InterruptedException.class,
+                () -> redoRows(file, sharedLlm(n -> Thread.currentThread().interrupt())));
+        assertEquals(before, projectFiles(file));
+        assertThrows(IOException.class,
+                () -> redoRows(file, sharedLlm(n -> { throw new IOException("서버가 꺼졌습니다"); })));
+        assertEquals(before, projectFiles(file));
+    }
+
+    @Test
+    void redoRowsRebuildsWithChosenVideoTypeAndKeepsSpeakers() throws Exception {
+        Path file = reviewedWithOtherVideoType();
+        List<Speaker> speakers = ProjectStore.load(file).speakers();
+
+        Project p = redoRows(file, sharedLlm(n -> {}));
+
+        assertEquals(List.of("open llm", "close llm"), log);
+        assertEquals(Project.VideoType.FREE, StageStore.loadRows(file.resolveSibling(ProjectFiles.ROWS)).videoType());
+        assertEquals(speakers, p.speakers());
+        assertEquals(List.of("訳r1", "訳r2"), ja(p));
+        assertEquals(p, ProjectStore.load(file));
+        assertFalse(Pipeline.rebuildsRows(file, p));
+        assertFalse(Pipeline.pending(file, p, Pipeline.TRANSLATE));
+    }
+
+    @Test
+    void stopBetweenFinalWritesKeepsReviewAndAsksToRebuild() throws Exception {
+        Path file = reviewedWithOtherVideoType();
+        Project before = ProjectStore.load(file);
+        Path translation = file.resolveSibling(ProjectFiles.TRANSLATION);
+
+        // 새 rows.json은 썼는데 translation.json을 쓰지 못하고 멈춘다.
+        assertThrows(IOException.class, () -> redoRows(file, sharedLlm(n -> {
+            Files.delete(translation);
+            Files.createDirectories(translation.resolve("막음"));
+        })));
+
+        assertEquals(Project.VideoType.FREE, StageStore.loadRows(file.resolveSibling(ProjectFiles.ROWS)).videoType());
+        Project saved = ProjectStore.load(file);
+        assertEquals(before.rows(), saved.rows());
+        assertEquals(before.ignoredSegIds(), saved.ignoredSegIds());
+        // 옛 행이 새 rows.json의 결과로 보이면 안 된다.
+        assertTrue(Pipeline.rebuildsRows(file, saved));
+    }
+
+    @Test
+    void redoRowsStopsWhenAnotherWindowSavesDuringTranslation() throws Exception {
+        Path file = reviewedWithOtherVideoType();
+        String rowsJson = projectFiles(file).get(3);
+
+        assertThrows(ProjectStore.ConflictException.class, () -> redoRows(file, sharedLlm(n -> {
+            Project p = ProjectStore.load(file);
+            ProjectStore.save(withRows(p, List.of(withJa(p.rows().get(0), "다른 창"), p.rows().get(1))), file);
+        })));
+
+        assertEquals("다른 창", ProjectStore.load(file).rows().get(0).ja());
+        assertEquals(rowsJson, projectFiles(file).get(3));
+    }
+
     @Test
     void reviewSaveDuringDiarizationLeavesOldDiarJson() throws Exception {
         Path file = newProject(List.of());
