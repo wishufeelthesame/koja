@@ -16,12 +16,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import koja.core.ProjectFiles;
 import koja.runtime.FileMoves;
 
 /**
- * 가져오기 1단계: 원본 → audio.wav, proxy.mp4 (설계 4장). 한 번에 하나만 돌린다.
+ * 가져오기 1단계: 원본 → audio.wav, proxy.mp4 (설계 4장). 인스턴스 하나로 한 번만 가져온다.
  * cancel()은 다른 스레드에서 불러도 된다.
  */
 public final class Importer {
@@ -33,17 +34,20 @@ public final class Importer {
     /** proxyEncoder가 null이면 프록시를 못 만들었다(D-038). warnings는 가져오기는 됐지만 사용자에게 알릴 것(D-116). */
     public record Result(long durationMs, String proxyEncoder, String proxyError, List<String> warnings) {}
 
+    /** 취소와 결과 확정 중 먼저 온 쪽만 이긴다. */
+    private enum State { RUNNING, CANCELLED, DONE }
+
     private static final int LOG_LINES = 20;
     /** 끝난 변환을 버리지 않도록 저장(1초)보다 오래 기다린다. 작업 스레드에서만 돈다. */
     private static final Duration LOCK_PATIENCE = Duration.ofSeconds(15);
     private static final Duration DELETE_PATIENCE = Duration.ofSeconds(1);
-    /** 앱 종료를 붙잡는 한도. 임시 파일 두 개와 audio.wav의 DELETE_PATIENCE를 덮는다. */
+    /** 앱 종료를 붙잡는 한도. 임시 파일 둘과 옮긴 결과 둘의 DELETE_PATIENCE를 덮는다. */
     private static final Duration EXIT_PATIENCE = Duration.ofSeconds(4);
 
     private final String ffmpeg;
     private final List<String> encoders;
     private final List<String> av1Decode;
-    private volatile boolean cancelled;
+    private final AtomicReference<State> state = new AtomicReference<>(State.RUNNING);
     private volatile Process current;
 
     /** av1Decode는 AV1 입력에 먼저 시도할 디코드 옵션. 비어 있거나 실패하면 옵션 없이 한다. */
@@ -53,17 +57,27 @@ public final class Importer {
         this.av1Decode = av1Decode;
     }
 
-    public void cancel() {
-        cancelled = true;
+    /** 취소를 받아들였으면 true. 결과가 이미 확정됐으면 아무것도 하지 않고 false이며, run은 성공한다. */
+    public boolean cancel() {
+        state.compareAndSet(State.RUNNING, State.CANCELLED);
+        if (!cancelled()) {
+            return false;
+        }
         Process p = current;
         if (p != null) {
             p.destroyForcibly();
         }
+        return true;
+    }
+
+    private boolean cancelled() {
+        return state.get() == State.CANCELLED;
     }
 
     /**
      * 실패하면 IOException, 취소하면 CancellationException. 결과는 둘 다 끝난 뒤에만 audio.wav·proxy.mp4로 옮긴다.
      * 이미 있는 파일은 덮지 않고 실패한다. 이번 실행이 만든 파일만 지운다.
+     * 옮긴 결과를 되돌리지 못하면 취소했더라도 남은 파일을 적은 IOException으로 알린다.
      * 도중에 앱이 끝나도 ffmpeg를 끝내고 임시 파일을 지운다.
      */
     public Result run(Path source, Path projectDir, Listener listener) throws IOException {
@@ -101,22 +115,30 @@ public final class Importer {
     private Result convertInto(Path src, Path dir, Path audio, Path proxy, Listener listener) throws IOException {
         Path audioPart = Files.createTempFile(dir, "audio", ".wav.part");
         Path proxyPart = Files.createTempFile(dir, "proxy", ".mp4.part");
-        boolean audioMoved = false;
-        boolean done = false;
+        List<Path> moved = new ArrayList<>();
         try {
             Result r = convert(src, audioPart, proxyPart, listener);
             moveWhenUnlocked(audioPart, audio);
-            audioMoved = true;
+            moved.add(audio);
             if (r.proxyEncoder() != null) {
                 moveWhenUnlocked(proxyPart, proxy);
+                moved.add(proxy);
             }
-            done = true;
+            // 여기서 확정한다. 뒤의 임시 파일 정리 중에는 취소를 받지 않는다.
+            if (!state.compareAndSet(State.RUNNING, State.DONE)) {
+                throw new CancellationException();
+            }
             return r;
-        } finally {
-            if (audioMoved && !done) {
-                // 남기면 같은 폴더로 다시 가져올 수 없다.
-                deleteQuietly(audio);
+        } catch (IOException | CancellationException e) {
+            List<String> left = moved.stream().filter(f -> !deleteQuietly(f)).map(f -> f.getFileName().toString()).toList();
+            if (left.isEmpty()) {
+                throw e;
             }
+            // 남은 파일은 같은 폴더로 다시 가져오는 것을 막는다. 취소로 끝내면 사용자가 알 수 없다.
+            throw new IOException((cancelled() ? "가져오기를 취소했지만 " : e.getMessage() + "\n\n") + String.join(", ", left)
+                    + " 파일을 지우지 못했습니다. 다른 프로그램이 잡고 있을 수 있습니다. "
+                    + "이 폴더로 다시 가져오려면 잠시 뒤 그 파일을 지우세요.\n" + dir, e);
+        } finally {
             deleteQuietly(audioPart);
             deleteQuietly(proxyPart);
         }
@@ -125,19 +147,21 @@ public final class Importer {
     /** 윈도우에서 백신·색인 프로그램이 방금 쓴 파일을 잠깐 잡고 있어도 변환 결과를 버리지 않는다(D-104). */
     private void moveWhenUnlocked(Path from, Path to) throws IOException {
         FileMoves.retry(() -> {
-            if (cancelled) {
+            if (cancelled()) {
                 throw new CancellationException();
             }
             Files.move(from, to);
         }, LOCK_PATIENCE);
     }
 
-    /** 정리하지 못해도 가져오기 결과나 먼저 난 오류를 바꾸지 않는다. */
-    private static void deleteQuietly(Path file) {
+    /** 지웠거나 없으면 true. 임시 파일은 정리하지 못해도 가져오기 결과나 먼저 난 오류를 바꾸지 않는다. */
+    private static boolean deleteQuietly(Path file) {
         try {
             FileMoves.retry(() -> Files.deleteIfExists(file), DELETE_PATIENCE);
+            return true;
         } catch (IOException e) {
             System.err.println("[koja] 가져오기 파일을 지우지 못함: " + e);
+            return false;
         }
     }
 
@@ -177,8 +201,9 @@ public final class Importer {
     private static List<String> warnings(int audioTracks, boolean truncated) {
         List<String> warnings = new ArrayList<>();
         if (truncated) {
-            warnings.add("원본 파일이 중간에 끊긴 것 같습니다. 복사나 다운로드가 덜 끝났을 수 있습니다. "
-                    + "읽은 데까지만 처리하므로 뒷부분 발언이 빠집니다. 원본을 다시 받아 새로 가져오세요.");
+            // 영상만 잘려도 같은 로그가 나온다. 발언이 빠졌는지는 알 수 없다.
+            warnings.add("원본 파일의 일부를 읽지 못해 읽은 부분만 처리합니다. 발언이 빠졌을 수 있습니다. "
+                    + "복사나 다운로드가 덜 끝난 파일이면 다시 받아 새로 가져오세요.");
         }
         if (audioTracks > 1) {
             warnings.add("오디오 트랙이 " + audioTracks + "개인데 첫 번째 트랙만 씁니다. "
@@ -198,7 +223,7 @@ public final class Importer {
     }
 
     private Run exec(List<String> args, long durationMs, Listener listener, String step) throws IOException {
-        if (cancelled) {
+        if (cancelled()) {
             throw new CancellationException();
         }
         Process p;
@@ -210,7 +235,7 @@ public final class Importer {
         current = p;
         try {
             // start() 도중 cancel()이 불렸으면 current가 비어 있어 종료하지 못했다.
-            if (cancelled) {
+            if (cancelled()) {
                 throw new CancellationException();
             }
             p.getOutputStream().close();
@@ -244,7 +269,7 @@ public final class Importer {
             });
             int exit = p.waitFor();
             drain.join();
-            if (cancelled) {
+            if (cancelled()) {
                 throw new CancellationException();
             }
             synchronized (log) {

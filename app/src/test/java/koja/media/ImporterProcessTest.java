@@ -1,5 +1,6 @@
 package koja.media;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -13,7 +14,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import koja.core.ProjectFiles;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 /** ffmpeg 대신 셸 스크립트를 돌려 실제 영상으로 만들기 어려운 실패를 흉내 낸다. */
@@ -131,12 +132,43 @@ class ImporterProcessTest {
     @Test
     @EnabledOnOs(OS.MAC)
     void cancelWhileWaitingForLockRemovesAudio() throws Exception {
-        Importer importer = new Importer(fake(H264, OK, LOCK + OK), List.of("enc"), HARDWARE);
-        CompletableFuture<Importer.Result> result = CompletableFuture.supplyAsync(() -> {
+        CancelledRun run = cancelOnceAudioIsMoved(LOCK + OK, () -> {});
+        assertTrue(run.accepted());
+        assertTrue(run.thrown() instanceof CancellationException, String.valueOf(run.thrown()));
+        assertFalse(Files.exists(project.resolve(ProjectFiles.AUDIO)));
+    }
+
+    /** 프록시 없이 끝난 가져오기는 잠긴 임시 파일을 지우는 동안에도 취소 단추가 눌린다. 취소를 받았다고 하고 성공하면 안 된다. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void cancelDuringCleanupMatchesTheResult() throws Exception {
+        CancelledRun run = cancelOnceAudioIsMoved(LOCK + FAIL, () -> {});
+        assertEquals(run.accepted(), run.thrown() instanceof CancellationException, String.valueOf(run.thrown()));
+        assertEquals(run.accepted(), !Files.exists(project.resolve(ProjectFiles.AUDIO)));
+    }
+
+    /** 남은 audio.wav는 같은 폴더로 다시 가져오는 것을 막는다. 취소로 끝내면 화면에 아무것도 뜨지 않는다. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void cancelReportsAudioItCouldNotDelete() throws Exception {
+        CancelledRun run = cancelOnceAudioIsMoved(LOCK + OK, () -> chflags("uchg", project.resolve(ProjectFiles.AUDIO)));
+        assertTrue(run.thrown() instanceof IOException, String.valueOf(run.thrown()));
+        assertTrue(run.thrown().getMessage().contains(ProjectFiles.AUDIO), run.thrown().getMessage());
+        assertTrue(run.thrown().getMessage().contains(project.toString()), run.thrown().getMessage());
+    }
+
+    private record CancelledRun(boolean accepted, Throwable thrown) {}
+
+    /** audio.wav가 생긴 직후 beforeCancel을 하고 취소한다. 끝나면 잠금을 푼다. */
+    private CancelledRun cancelOnceAudioIsMoved(String proxy, Executable beforeCancel) throws Exception {
+        Importer importer = new Importer(fake(H264, OK, proxy), List.of("enc"), HARDWARE);
+        CompletableFuture<Throwable> thrown = new CompletableFuture<>();
+        Thread.ofPlatform().daemon().start(() -> {
             try {
-                return importer.run(tmp.resolve("원본.webm"), project, (s, f) -> {});
-            } catch (IOException e) {
-                throw new IllegalStateException(e);
+                importer.run(tmp.resolve("원본.webm"), project, (s, f) -> {});
+                thrown.complete(null);
+            } catch (Throwable t) {
+                thrown.complete(t);
             }
         });
         try {
@@ -145,22 +177,20 @@ class ImporterProcessTest {
                     Thread.sleep(20);
                 }
             });
-            importer.cancel();
-            Throwable thrown = null;
-            try {
-                result.get(5, TimeUnit.SECONDS);
-            } catch (CancellationException | ExecutionException e) {
-                thrown = e instanceof ExecutionException ? e.getCause() : e;
-            }
-            assertTrue(thrown instanceof CancellationException, String.valueOf(thrown));
-            assertFalse(Files.exists(project.resolve(ProjectFiles.AUDIO)));
+            assertDoesNotThrow(beforeCancel);
+            boolean accepted = importer.cancel();
+            return new CancelledRun(accepted, thrown.get(8, TimeUnit.SECONDS));
         } finally {
             unlock();
         }
     }
 
     private void unlock() throws Exception {
-        assertEquals(0, new ProcessBuilder("chflags", "-R", "nouchg", project.toString()).start().waitFor());
+        chflags("nouchg", project);
+    }
+
+    private static void chflags(String flag, Path path) throws Exception {
+        assertEquals(0, new ProcessBuilder("chflags", "-R", flag, path.toString()).start().waitFor());
     }
 
     /** 창을 거치지 않고 앱이 끝나도 ffmpeg와 임시 파일을 남기지 않는다. */

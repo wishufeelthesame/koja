@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import javafx.concurrent.Task;
 import javafx.geometry.Insets;
@@ -40,8 +41,11 @@ final class ImportDialog {
         worker.start();
     }
 
-    /** 띄우지 않은 진행 창. 작업이 끝나면 스스로 닫힌다. 그때까지 owner도 닫히지 않는다. */
-    static <T> Stage create(Window owner, Path source, Task<T> task, Runnable cancelTask,
+    /**
+     * 띄우지 않은 진행 창. 작업이 끝나면 스스로 닫힌다. 그때까지 owner도 닫히지 않는다.
+     * cancelTask는 취소를 받아들였는지 돌려준다.
+     */
+    static <T> Stage create(Window owner, Path source, Task<T> task, BooleanSupplier cancelTask,
             Consumer<T> onDone, Consumer<Throwable> onError) {
         Label step = new Label("준비 중");
         ProgressBar bar = new ProgressBar(-1);
@@ -62,8 +66,7 @@ final class ImportDialog {
         Runnable stop = () -> {
             cancel.setDisable(true);
             step.textProperty().unbind();
-            step.setText("취소하는 중");
-            cancelTask.run();
+            step.setText(cancelTask.getAsBoolean() ? "취소하는 중" : "이미 끝나서 취소할 수 없습니다. 마무리하는 중");
         };
         cancel.setOnAction(e -> stop.run());
         Runnable allowClose = ExportDialog.holdOpen(stop, owner, dialog);

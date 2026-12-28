@@ -57,7 +57,7 @@ class ImporterTest {
         Path cut = Files.write(tmp.resolve("잘린 영상.mkv"), Arrays.copyOf(whole, whole.length * 6 / 10));
         List<String> warnings = warnings(cut, "프로젝트 6");
         assertEquals(1, warnings.size(), warnings.toString());
-        assertTrue(warnings.getFirst().contains("끊긴"), warnings.toString());
+        assertTrue(warnings.getFirst().contains("발언이 빠졌을 수 있습니다"), warnings.toString());
     }
 
     /** MKV의 Duration은 시작 시각까지 더한 값이라 실제 길이보다 길다. */

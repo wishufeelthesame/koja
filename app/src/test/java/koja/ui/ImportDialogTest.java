@@ -9,9 +9,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import javafx.application.Platform;
 import javafx.concurrent.Task;
 import javafx.event.Event;
+import javafx.scene.control.Label;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.stage.WindowEvent;
@@ -41,7 +43,7 @@ class ImportDialogTest {
         FutureTask<Void> onFx = new FutureTask<>(() -> {
             Stage owner = new Stage();
             owner.setOnCloseRequest(e -> ownerClosed.incrementAndGet());
-            Stage dialog = ImportDialog.create(owner, Path.of("영상.mp4"), task, cancelled::incrementAndGet, value -> {
+            Stage dialog = ImportDialog.create(owner, Path.of("영상.mp4"), task, () -> cancelled.incrementAndGet() > 0, value -> {
                 requestClose(owner);
                 closedWhenDone.complete(ownerClosed.get());
             }, closedWhenDone::completeExceptionally);
@@ -57,6 +59,28 @@ class ImportDialogTest {
         new Thread(task).start();
         assertEquals(1, closedWhenDone.get(20, TimeUnit.SECONDS));
         assertEquals(2, cancelled.get());
+    }
+
+    /** 결과가 이미 확정됐으면 곧 프로젝트가 열린다. 취소하는 것처럼 보이면 안 된다. */
+    @Test
+    void refusedCancelIsNotShownAsCancelling() throws Exception {
+        for (boolean accepted : List.of(true, false)) {
+            FutureTask<String> onFx = new FutureTask<>(() -> {
+                Task<String> task = new Task<>() {
+                    @Override
+                    protected String call() {
+                        return "";
+                    }
+                };
+                Stage dialog = ImportDialog.create(new Stage(), Path.of("영상.mp4"), task, () -> accepted, v -> {}, t -> {});
+                requestClose(dialog);
+                return dialog.getScene().getRoot().getChildrenUnmodifiable().stream()
+                        .filter(Label.class::isInstance).map(n -> ((Label) n).getText()).collect(Collectors.joining("|"));
+            });
+            Platform.runLater(onFx);
+            String shown = onFx.get(20, TimeUnit.SECONDS);
+            assertEquals(accepted, shown.contains("취소하는 중"), shown);
+        }
     }
 
     private static void requestClose(Window window) {
