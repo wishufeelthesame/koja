@@ -693,4 +693,50 @@ class ReviewViewTest {
         resize(1920);
         assertEquals(0.6, videoShare(), 0.005);
     }
+
+    /** 표의 첫 행이 머리글과 가로 스크롤 막대 사이에 온전히 보이는지. */
+    private void assertFirstRowShown(TableView<?> shown) {
+        Bounds row = shown.lookupAll(".table-row-cell").stream().map(n -> (TableRow<?>) n)
+                .filter(r -> r.getIndex() == 0).map(r -> r.localToScene(r.getBoundsInLocal())).findFirst().orElseThrow();
+        double bottom = shown.lookupAll(".scroll-bar").stream().map(n -> (ScrollBar) n)
+                .filter(b -> b.isVisible() && b.getOrientation() == Orientation.HORIZONTAL)
+                .map(b -> b.localToScene(0, 0).getY()).findFirst()
+                .orElse(shown.localToScene(shown.getBoundsInLocal()).getMaxY());
+        assertTrue(row.getMaxY() <= Math.min(bottom, view.getHeight()) + 1,
+                "행 끝 " + row.getMaxY() + ", 보이는 끝 " + bottom + ", 표 높이 " + shown.getHeight());
+    }
+
+    @Test
+    void shortNarrowWindowKeepsReviewRowWhileHiddenPaneIsOpen() throws Exception {
+        Project shown = project(60, "원문");
+        TitledPane pane = fx(() -> {
+            view.show(new Project(shown.version(), shown.source(), shown.meta(), null,
+                    List.of(new Speaker("S1", "화자 미확인 1", false)),
+                    List.of(new SttSegment(2, 2_000, 2_900, "숨긴 말", "ko", null)),
+                    shown.rows().stream().filter(r -> !r.id().equals("r2")).toList(), List.of(2), null, Map.of()),
+                    dir.resolve("project.json"));
+            TitledPane found = (TitledPane) view.lookup(".titled-pane");
+            found.setExpanded(true);
+            view.resize(620, 280);
+            layout();
+            return found;
+        });
+        settle();
+        fx(() -> {
+            assertFirstRowShown(table);
+            assertFirstRowShown((TableView<?>) pane.getContent().lookup(".table-view"));
+            return null;
+        });
+        // 더 낮아져도 숨긴 구간 쪽이 잘리고 검수 행은 남는다.
+        fx(() -> {
+            view.resize(620, 230);
+            layout();
+            return null;
+        });
+        settle();
+        fx(() -> {
+            assertFirstRowShown(table);
+            return null;
+        });
+    }
 }

@@ -82,6 +82,8 @@ final class ReviewView extends SplitPane {
     private boolean dirty;
     private boolean syncing;
     private ReviewCells.EditCell activeCell;
+    /** 창이 낮아도 표에 남기는 높이. 머리글, 한 행, 가로 스크롤 막대가 들어간다. */
+    static final double ONE_ROW_HEIGHT = 70;
     /** 창을 좁힐 때 영상이 양보하는 한도. 재생 단추와 시각이 잘리지 않는 너비다. */
     private static final double VIDEO_YIELD_LIMIT = 150;
     // 영상 쪽 비율과 그 비율을 정한 때의 창 너비. 사용자가 분할선을 끌어 옮기면 바뀐다.
@@ -196,6 +198,7 @@ final class ReviewView extends SplitPane {
 
     private void configureTable() {
         table.setEditable(true);
+        table.setMinHeight(ONE_ROW_HEIGHT);
         table.setPlaceholder(new Label("행이 없습니다"));
         table.getColumns().addAll(List.of(
                 column("시간", 68, r -> Timecode.format(r.startMs())),
